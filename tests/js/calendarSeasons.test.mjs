@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { calendarAnchorSeasonForDate, calendarSeasonForDate, calendarSeasonsForRange, mergeSeasonCalendars } from '../../resources/js/Pages/Admin/Bookings/calendarSeasons.js';
+import { bookingSlotOptions, calendarAnchorSeasonForDate, calendarSeasonForDate, calendarSeasonsForRange, calendarSlotFilter, mergeSeasonCalendars } from '../../resources/js/Pages/Admin/Bookings/calendarSeasons.js';
 
 const seasons = [
     { id: 8, start_date: '2026-07-01', end_date: '2026-12-31', internal_only: false, inventory: {} },
@@ -8,6 +8,51 @@ const seasons = [
     { id: 14, start_date: '2028-01-01', end_date: '2028-12-31', internal_only: true, inventory: {} },
     { id: 16, start_date: '2026-08-12', end_date: '2028-08-12', internal_only: true, inventory: {} },
 ];
+
+const twoLineInventory = {
+    inventory_time_slots: [
+        { id: 100, start_time: '13:00:00', is_override_only: true },
+        { id: 104, start_time: '13:00:00', is_override_only: false },
+        { id: 101, start_time: '13:30:00', is_override_only: true },
+    ],
+    inventory_slot_ranges: [
+        { time_slot_id: 100, start_date: '2026-11-07', end_date: '2026-11-07' },
+        { time_slot_id: 100, start_date: '2026-12-12', end_date: '2026-12-12', deleted_at: '2026-10-29' },
+        { time_slot_id: 101, start_date: '2026-12-12', end_date: '2026-12-12', internal_only: true },
+    ],
+};
+
+test('Create Booking offers one time with the correct slot ID for the chosen date', () => {
+    assert.deepEqual(bookingSlotOptions(twoLineInventory, '2026-12-10').map(slot => slot.id), [0, 104]);
+    assert.deepEqual(bookingSlotOptions(twoLineInventory, '2026-12-12').map(slot => slot.id), [0, 104, 101]);
+    assert.deepEqual(bookingSlotOptions(twoLineInventory, '2026-11-07').map(slot => slot.id), [0, 100]);
+    assert.deepEqual(bookingSlotOptions(twoLineInventory, '2026-12-10',
+        [{ id: 105, start_time: '13:30:00', is_override_only: true }]).map(slot => slot.id), [0, 104, 105]);
+
+    const season = { ...seasons[0], inventory: twoLineInventory };
+    assert.equal(calendarSlotFilter(season, season, 104, '13:00', '2026-12-10'), 104);
+    assert.equal(calendarSlotFilter({ ...seasons[1], inventory: twoLineInventory }, season, 104, '13:00', '2026-12-10'), 104);
+});
+
+test('Create Booking keeps the matching override cell instead of its regular duplicate', () => {
+    const season = seasons[0];
+    const days = ['Sat 07', 'Mon 09'];
+    const schedule = [
+        { time: '13:00:00', slot_id: 100, days: {
+            'Sat 07': { date: '2026-11-07', is_date_override: true },
+            'Mon 09': { date: '2026-11-09', note: 'Override-only slot' },
+        } },
+        { time: '13:00:00', slot_id: 104, days: {
+            'Sat 07': { date: '2026-11-07' },
+            'Mon 09': { date: '2026-11-09' },
+        } },
+    ];
+    for (const rows of [schedule, [...schedule].reverse()]) {
+        const merged = mergeSeasonCalendars([{ season, calendar: { schedule: rows } }], days, season, true);
+        assert.equal(merged.schedule[0].days['Sat 07'].slot_id, 100);
+        assert.equal(merged.schedule[0].days['Mon 09'].slot_id, 104);
+    }
+});
 
 test('calendar follows adjoining seasons without borrowing an overlapping season', () => {
     assert.deepEqual(calendarSeasonsForRange(seasons, seasons[0], '2026-12-26', '2027-01-01').map(s => s.id), [8]);

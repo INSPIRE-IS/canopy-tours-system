@@ -20,7 +20,7 @@ import OutlineButton from '@/Components/OutlineButton';
 import PromoModal from './PromoModal';
 import { useToast } from '@/Context/ToastContext';
 import PhoneInput from '@/Components/PhoneInput';
-import { calendarAnchorSeasonForDate, calendarSeasonForDate, calendarSeasonsForRange, mergeSeasonCalendars } from './calendarSeasons';
+import { bookingSlotOptions, calendarAnchorSeasonForDate, calendarSeasonForDate, calendarSeasonsForRange, calendarSlotFilter, mergeSeasonCalendars } from './calendarSeasons';
 
 const PRICING_MODES = {
     STANDARD: 'STANDARD',
@@ -54,6 +54,7 @@ export default function Dashboard({ auth, wholesalers = [], services = [], sched
     const [showModal, setShowModal] = useState(false);
     const [seasons, setSeasons] = useState([]);
     const [timeslots, setTimeslots] = useState([]);
+    const newOverrideSlots = useRef(new Map());
     const [toggleCalendar, setToggleCalendar] = useState(true);
     const [toggleRate, setToggleRate] = useState(true);
     const [slotOverrideOpen, setSlotOverrideOpen] = useState(false);
@@ -266,9 +267,7 @@ export default function Dashboard({ auth, wholesalers = [], services = [], sched
                     setScheduleData({ schedule: [], days: [], message: 'No inventory for this date range.' });
                     return;
                 }
-                const selectedTime = selectedSeason.inventory?.inventory_time_slots
-                    ?.find(slot => Number(slot.id) === Number(data.start_time))
-                    ?.start_time;
+                const selectedTime = timeslots.find(slot => Number(slot.id) === Number(data.start_time))?.name;
                 const responses = await Promise.all(targets.map(async season => ({
                     season,
                     calendar: (await axios.get(route('admin.booking.activity.calendar'), {
@@ -276,16 +275,14 @@ export default function Dashboard({ auth, wholesalers = [], services = [], sched
                             activity_id: season.id,
                             view_mode: view_mode,
                             start_date: format(activityDate, 'yyyy-MM-dd'),
-                            start_time: selectedTime
-                                ? season.inventory?.inventory_time_slots?.find(slot => slot.start_time === selectedTime)?.id || null
-                                : null,
+                            start_time: calendarSlotFilter(season, selectedSeason, data.start_time, selectedTime, data.booking_date),
                             adults: data.adults || 0,
                             children: data.children || 0
                         }
                     })).data,
                 })));
                 if (requestId !== calendarRequestRef.current) return;
-                const merged = mergeSeasonCalendars(responses, responses[0].calendar.days, selectedSeason);
+                const merged = mergeSeasonCalendars(responses, responses[0].calendar.days, selectedSeason, true);
                 if (new URLSearchParams(window.location.search).has('calendar_debug')) {
                     const summarize = calendar => Object.fromEntries((calendar.days || []).map(day => [
                         day,
@@ -1341,7 +1338,7 @@ export default function Dashboard({ auth, wholesalers = [], services = [], sched
     const resolveTimeLabel = (startTimeId, slotList, scheduleList) => {
         const slot = (slotList || []).find(s => s.id === Number(startTimeId));
         if (!slot) return null;
-        const row = (scheduleList || []).find(r => r.time?.slice(0, 5) === slot.name);
+        const row = (scheduleList || []).find(r => Number(r.slot_id) === Number(startTimeId));
         return row?.time || slot.name;
     };
 
@@ -1388,6 +1385,7 @@ export default function Dashboard({ auth, wholesalers = [], services = [], sched
             });
             const returnedSlots = response?.data?.time_slots || [];
             if (returnedSlots.length) {
+                newOverrideSlots.current.set(`${selectedSeason.id}|${data.booking_date}`, returnedSlots);
                 const formatted = [
                     { id: 0, name: 'All' },
                     ...returnedSlots
@@ -1425,9 +1423,10 @@ export default function Dashboard({ auth, wholesalers = [], services = [], sched
         const targetSeason = seasons.find(s => Number(s.id) === Number(cell.season_id)) || selectedSeason;
         const targetSlots = targetSeason?.id === selectedSeason?.id
             ? slotList
-            : (targetSeason?.inventory?.inventory_time_slots || []).map(s => ({ id: s.id, name: s.start_time.slice(0, 5) }));
-        const slot = (targetSlots || []).find(s => String(s.id) === String(cell.slot_id ?? row.slot_id))
-            || (targetSlots || []).find(s => s.name === time);
+            : bookingSlotOptions(targetSeason?.inventory, cell.date);
+        const slotId = cell.slot_id ?? row.slot_id;
+        const slot = (targetSlots || []).find(s => String(s.id) === String(slotId))
+            ?? (slotId ? { id: slotId, name: time } : null);
 
         if (!slot) {
             showToast('Please select a valid slot.', 'error');
@@ -1489,6 +1488,9 @@ export default function Dashboard({ auth, wholesalers = [], services = [], sched
             });
 
             const returnedSlots = response?.data?.time_slots || [];
+            if (returnedSlots.length) {
+                newOverrideSlots.current.set(`${targetSeason.id}|${cell.date}`, returnedSlots);
+            }
             const formatted = returnedSlots.length
                 ? [
                     { id: 0, name: 'All' },
@@ -1507,7 +1509,8 @@ export default function Dashboard({ auth, wholesalers = [], services = [], sched
             }
 
             setData('override_timeslots', true);
-            selectCalendarSlot(cell, day, row, formatted);
+            const overrideSlot = returnedSlots.find(slot => slot.start_time.slice(0, 5) === row.time.slice(0, 5));
+            selectCalendarSlot(overrideSlot ? { ...cell, slot_id: overrideSlot.id } : cell, day, row, formatted);
             showToast('Internal date override created for this closed slot.', 'success');
             loadCalendar();
         } catch (error) {
@@ -1537,18 +1540,17 @@ export default function Dashboard({ auth, wholesalers = [], services = [], sched
             //console.log('time_slots', selectedSeason?.inventory?.time_slots);
             if (season) {
                 // console.log('-------------Season-----gggggggggggggggggg----', season);
-                const formattedTimeSlots = [
-                    { id: 0, name: "All" },
-                    ...(season?.inventory?.inventory_time_slots?.map(slot => ({
-                        id: slot.id,
-                        name: slot.start_time.slice(0, 5), // e.g., '08:00' from '08:00:00'
-                    })) || [])
-                ];
+                const returnedSlots = newOverrideSlots.current.get(`${season.id}|${selectedDateString}`) || [];
+                const formattedTimeSlots = bookingSlotOptions(season.inventory, selectedDateString, returnedSlots);
+                const clearInvalidSlot = (prev) => formattedTimeSlots.some(slot => Number(slot.id) === Number(prev.start_time))
+                    ? {}
+                    : { start_time: '', selected_slot: [] };
                 // console.log("formattedTimeSlots-----------ffffffffffffffff---------",formattedTimeSlots);
 
                 if (!data.wholesaler_id && !data.is_wholesaler) {
                     setData(prev => ({
                         ...prev,
+                        ...clearInvalidSlot(prev),
                         season_id: season.id,
                         override_timeslots: false,
                         override_price: season?.allow_internal_price_override == 1 ? true : false || false,
@@ -1566,6 +1568,7 @@ export default function Dashboard({ auth, wholesalers = [], services = [], sched
                 } else {
                     setData(prev => ({
                         ...prev,
+                        ...clearInvalidSlot(prev),
                         season_id: season.id,
                         override_timeslots: false,
                     }));

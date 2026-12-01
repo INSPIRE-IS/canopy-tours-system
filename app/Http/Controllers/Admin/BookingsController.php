@@ -87,13 +87,14 @@ use Illuminate\Validation\ValidationException;
 
 class BookingsController extends Controller
 {
-    private function validateSlotCapacity($service, string $bookingDate, int $inventoryTimeSlotId, int $requestedPax, int $teamId, ?int $excludeBookingItemId = null): void
+    private function validateSlotCapacity($service, string $bookingDate, int $inventoryTimeSlotId, int $requestedPax, int $teamId, ?int $excludeBookingItemId = null, bool $includeSameTimeSlots = false): void
     {
         if (!$service) {
             return;
         }
 
-        $inventoryId = InventoryTimeSlot::whereKey($inventoryTimeSlotId)->value('inventory_id');
+        $slot = InventoryTimeSlot::find($inventoryTimeSlotId);
+        $inventoryId = $slot?->inventory_id;
         $overrideCapacity = null;
         if ($inventoryId) {
             $overrideCapacity = InventorySlotRange::where('inventory_id', $inventoryId)
@@ -107,8 +108,12 @@ class BookingsController extends Controller
             return;
         }
 
+        $matchingSlotIds = $includeSameTimeSlots && $inventoryId
+            ? InventoryTimeSlot::withTrashed()->where('inventory_id', $inventoryId)
+                ->where('start_time', $slot->start_time)->select('id')
+            : [$inventoryTimeSlotId];
         $bookedQuery = BookingInventory::whereDate('date', $bookingDate)
-            ->where('inventory_time_slot_id', $inventoryTimeSlotId)
+            ->whereIn('inventory_time_slot_id', $matchingSlotIds)
             ->whereHas('booking_item', function ($query) use ($service, $teamId, $excludeBookingItemId) {
                 $query->where('service_id', $service->id)
                     ->where('team_id', $teamId)
@@ -847,6 +852,7 @@ class BookingsController extends Controller
                 },
                 'seasons.inventory',
                 'seasons.inventory.inventory_time_slots',
+                'seasons.inventory.inventory_slot_ranges',
             ])
             ->get();
         //$seasons = Season::select('id', 'name', 'service_id')->get();
@@ -1064,7 +1070,11 @@ class BookingsController extends Controller
                         'override_timeslots' => 'Override time slots are not allowed for this inventory.',
                     ]);
                 }
-                $inventoryTimeSlot = InventoryTimeSlot::where('inventory_id', $inventory->id)->where('start_time', $selected_slot['time'])->first();
+                $inventoryTimeSlot = $inventory->resolveCreateBookingSlot(
+                    $validated['booking_date'],
+                    $selected_slot['time'] ?? '',
+                    ctype_digit((string) $validated['start_time']) ? (int) $validated['start_time'] : null,
+                );
                 //$inventoryTypeDay = InventoryTypeDay::where('inventory_id', $inventory->id)->first();
 
                 if (!$inventoryTimeSlot) {
@@ -1138,7 +1148,8 @@ class BookingsController extends Controller
                         $validated['booking_date'],
                         $inventoryTimeSlot->id,
                         $requestedPax,
-                        auth()->user()->team_id
+                        auth()->user()->team_id,
+                        includeSameTimeSlots: true,
                     );
                 }
                 // TODO figure out why we changed to only amount below that seems like a bad idea
@@ -1876,9 +1887,12 @@ class BookingsController extends Controller
                 }
 
                 $slotTime = $activity['selected_slot']['time'] ?? $activity['start_time'] ?? null;
-                $inventoryTimeSlot = InventoryTimeSlot::where('inventory_id', $inventory->id)
-                    ->where('start_time', $slotTime)
-                    ->first();
+                $slotId = $activity['start_time'] ?? '';
+                $inventoryTimeSlot = $inventory->resolveCreateBookingSlot(
+                    $activity['booking_date'],
+                    $slotTime ?? '',
+                    ctype_digit((string) $slotId) ? (int) $slotId : null,
+                );
                 if (!$inventoryTimeSlot) {
                     throw ValidationException::withMessages([
                         'start_time' => 'One of the selected activity time slots does not exist.',
@@ -1970,7 +1984,7 @@ class BookingsController extends Controller
                 $requestedPax = (int) ($activity['adults'] ?? 0) + (int) ($activity['children'] ?? 0);
                 $canOverrideCapacity = !empty($activity['override_capacity']) && (bool) $service->allow_internal_capacity_override;
                 if (!$canOverrideCapacity) {
-                    $this->validateSlotCapacity($service, $activity['booking_date'], $inventoryTimeSlot->id, $requestedPax, $teamId);
+                    $this->validateSlotCapacity($service, $activity['booking_date'], $inventoryTimeSlot->id, $requestedPax, $teamId, includeSameTimeSlots: true);
                 }
 
                 $promotion = $promoCode ? Promotion::where('promo_code', $promoCode)->first() : null;

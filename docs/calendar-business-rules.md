@@ -123,7 +123,8 @@ Existing endpoint behaviour:
 - `activity_id` is historically named but is a **season ID** for this endpoint.
 - The endpoint loads that season's inventory and calls the shared builder.
 - Week/month requests can include dates outside that supplied season; those cells should be unavailable rather than causing the whole response to be empty.
-- Store resolves the selected time by `start_time` against the selected season's inventory.
+- Create Booking distinguishes regular slots from date-specific slots. For the selected date, the time picker shows one option per time and prefers a matching active date override over the regular slot.
+- Store validates the selected slot ID against that inventory, date and time. Older time-only payloads resolve to the applicable override or regular slot. New-booking capacity checks include bookings under other IDs for the same time in that inventory.
 
 Required cross-season behaviour:
 

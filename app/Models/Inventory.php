@@ -98,6 +98,24 @@ class Inventory extends Model
         return $this->hasMany(InventorySlotRange::class, 'inventory_id');
     }
 
+    public function resolveCreateBookingSlot(string $date, string $time, ?int $slotId = null): ?InventoryTimeSlot
+    {
+        $overrideSlotIds = $this->inventory_slot_ranges()
+            ->whereDate('start_date', '<=', $date)
+            ->whereDate('end_date', '>=', $date)
+            ->pluck('time_slot_id');
+
+        return $this->inventory_time_slots()
+            ->where('start_time', $time)
+            ->when($slotId, fn ($query) => $query->whereKey($slotId))
+            ->where(fn ($query) => $query->where('is_override_only', false)
+                ->orWhereIn('id', $overrideSlotIds))
+            ->orderBy('id')
+            ->get()
+            ->sortBy(fn ($slot) => $overrideSlotIds->contains($slot->id) ? 0 : 1)
+            ->first();
+    }
+
     public function updated_by()
     {
         return $this->belongsTo(User::class, 'updated_by_id');

@@ -66,7 +66,33 @@ export const calendarSeasonsForRange = (seasons, selectedSeason, start, end) => 
     return timeline.filter(s => s.start_date <= end && s.end_date >= start);
 };
 
-export const mergeSeasonCalendars = (responses, days, selectedSeason) => {
+export const bookingSlotOptions = (inventory, date, newOverrideSlots = []) => {
+    const overrides = new Set((inventory?.inventory_slot_ranges || [])
+        .filter(range => !range.deleted_at && date
+            && range.start_date?.slice(0, 10) <= date && range.end_date?.slice(0, 10) >= date)
+        .map(range => Number(range.time_slot_id)));
+    newOverrideSlots.forEach(slot => overrides.add(Number(slot.id)));
+    const options = new Map();
+    for (const slot of [...(inventory?.inventory_time_slots || []), ...newOverrideSlots]) {
+        const activeOverride = overrides.has(Number(slot.id));
+        if (slot.deleted_at || !slot.start_time || (slot.is_override_only && !activeOverride)) continue;
+        const time = slot.start_time.slice(0, 5);
+        const previous = options.get(time);
+        if (!previous || (activeOverride && !overrides.has(Number(previous.id)))) {
+            options.set(time, { id: slot.id, name: time });
+        }
+    }
+    return [{ id: 0, name: 'All' }, ...[...options.values()].sort((a, b) => a.name.localeCompare(b.name))];
+};
+
+export const calendarSlotFilter = (season, selectedSeason, selectedId, selectedTime, selectedDate) => {
+    if (!selectedId || Number(selectedId) === 0) return null;
+    if (Number(season.id) === Number(selectedSeason.id)) return selectedId;
+    const date = season.start_date <= selectedDate && season.end_date >= selectedDate ? selectedDate : null;
+    return bookingSlotOptions(season.inventory, date).find(slot => slot.name === selectedTime)?.id ?? null;
+};
+
+export const mergeSeasonCalendars = (responses, days, selectedSeason, preferDateOverrides = false) => {
     const rows = new Map();
     const dates = new Map();
     const owners = responses.map(response => response.season);
@@ -77,7 +103,12 @@ export const mergeSeasonCalendars = (responses, days, selectedSeason) => {
             for (const [label, cell] of Object.entries(row.days || {})) {
                 if (cell?.date) dates.set(label, cell.date);
                 if (Number(calendarSeasonForDate(owners, selectedSeason, cell?.date)?.id) === Number(season.id)) {
-                    rows.get(row.time).days[label] = {
+                    const rowDays = rows.get(row.time).days;
+                    const previous = rowDays[label];
+                    if (preferDateOverrides && previous && !cell.is_date_override && (
+                        previous.is_date_override || cell.note === 'Override-only slot'
+                    )) continue;
+                    rowDays[label] = {
                         ...cell,
                         season_id: season.id,
                         slot_id: row.slot_id,
