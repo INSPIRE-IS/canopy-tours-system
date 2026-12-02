@@ -24,10 +24,16 @@ import Modal from '@/Components/Modal';
 import { useToast } from '@/Context/ToastContext';
 import CustomDatePicker from '@/Components/CustomDatePicker';
 import { phoneDigitsForSearch } from './bookingSearch';
+import axios from 'axios';
 // import { useRoute } from 'ziggy-js';
 // import { Ziggy } from '@/ziggy'; // the generated file
 
-export default function Dashboard({ auth, bookings, activities, lookups, services, closeouts = [] }) {
+const filterDiagnosticsClient = axios.create({ headers: { Accept: 'application/json' } });
+
+export default function Dashboard({
+    auth, bookings, activities, lookups, services, closeouts = [],
+    bookingFilterDiagnosticsEnabled = false, bookingFilterIncludesInactive = false,
+}) {
     const VIEW_MODES = {
         DAY: 'day',
         RANGE: 'range',
@@ -40,7 +46,9 @@ export default function Dashboard({ auth, bookings, activities, lookups, service
     const { props } = usePage();
     const { flash } = props;
     const { showToast } = useToast();
-    console.log("bookings", bookings)
+    const filterDiagnosticTimer = useRef(null);
+    const lastFilterDiagnostic = useRef(null);
+    const clearedServiceId = useRef(null);
     const [filteredBookings, setFilteredBookings] = useState(bookings);
     const [expanded, setExpanded] = useState(null); // track which booking is expanded
     const [customerToolsTarget, setCustomerToolsTarget] = useState(null); // { customer, booking, position }
@@ -723,19 +731,50 @@ export default function Dashboard({ auth, bookings, activities, lookups, service
     const isSearchActive = (searchQuery || '').trim().length >= 3;
 
     const applyFilters = () => {
+        const allBookings = Array.isArray(bookings) ? bookings : [];
+        let next = isSearchActive ? searchResults : allBookings;
+        const beforeServiceFilter = next.length;
+        if (selectedServiceId !== '0') {
+            next = next.filter(booking => Number(booking.service_id) === Number(selectedServiceId));
+        }
+        const afterServiceFilter = next.length;
+
+        const logFilters = () => {
+            if (!bookingFilterDiagnosticsEnabled) return;
+            const dateOrNull = value => /^\d{4}-\d{2}-\d{2}$/.test(value) && isValid(parseISO(value)) ? value : null;
+            const snapshot = {
+                view_mode: viewMode,
+                selected_date: dateOrNull(selectedDate),
+                range_start: dateOrNull(rangeStart),
+                range_end: dateOrNull(rangeEnd),
+                service_id: Number(selectedServiceId),
+                cleared_service_id: clearedServiceId.current,
+                search_active: isSearchActive,
+                include_inactive: showCancelledBookings,
+                server_includes_inactive: bookingFilterIncludesInactive,
+                show_empty_slots: showEmptySlots,
+                received_rows: allBookings.length,
+                before_service_filter: beforeServiceFilter,
+                after_service_filter: afterServiceFilter,
+                matching_rows: next.length,
+            };
+            const key = JSON.stringify(snapshot);
+            if (key === lastFilterDiagnostic.current) return;
+
+            clearTimeout(filterDiagnosticTimer.current);
+            filterDiagnosticTimer.current = setTimeout(() => {
+                lastFilterDiagnostic.current = key;
+                clearedServiceId.current = null;
+                // A diagnostics failure must not interrupt the booking workflow.
+                filterDiagnosticsClient.post(route('admin.bookings.filter-diagnostics'), snapshot).catch(() => {});
+            }, 600);
+        };
+
         // When searching, we intentionally ignore the current date/day/week/range view.
         // Search is "global" across this site's bookings.
         if (isSearchActive) {
-            let next = Array.isArray(searchResults) ? searchResults : [];
-            if (selectedServiceId !== '0') {
-                next = next.filter((booking) => Number(booking.service_id) === Number(selectedServiceId));
-            }
+            logFilters();
             return next;
-        }
-
-        let next = Array.isArray(bookings) ? bookings : [];
-        if (selectedServiceId !== '0') {
-            next = next.filter(booking => Number(booking.service_id) === Number(selectedServiceId));
         }
 
         if (viewMode === VIEW_MODES.DAY) {
@@ -773,6 +812,7 @@ export default function Dashboard({ auth, bookings, activities, lookups, service
             });
         }
 
+        logFilters();
         return next;
     };
 
@@ -880,7 +920,9 @@ export default function Dashboard({ auth, bookings, activities, lookups, service
 
     useEffect(() => {
         setFilteredBookings(applyFilters());
-    }, [bookings, selectedServiceId, viewMode, selectedDate, rangeStart, rangeEnd, searchQuery]);
+        return () => clearTimeout(filterDiagnosticTimer.current);
+    }, [bookings, selectedServiceId, viewMode, selectedDate, rangeStart, rangeEnd, searchQuery,
+        bookingFilterDiagnosticsEnabled, bookingFilterIncludesInactive, showCancelledBookings, showEmptySlots]);
 
     useEffect(() => {
         setSlotRows(buildSlotRows());
@@ -893,6 +935,9 @@ export default function Dashboard({ auth, bookings, activities, lookups, service
 
         const hasSelectedService = boardServices.some((service) => Number(service.id) === Number(selectedServiceId));
         if (!hasSelectedService) {
+            if (bookingFilterDiagnosticsEnabled && Number(selectedServiceId) > 0) {
+                clearedServiceId.current = Number(selectedServiceId);
+            }
             setSelectedServiceId('0');
         }
     }, [boardServices, selectedServiceId]);
