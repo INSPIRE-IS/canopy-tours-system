@@ -824,6 +824,8 @@ class BookingsController extends Controller
             ->get(['id', 'service_id', 'season_id', 'start_date', 'end_date']);
 
         return Inertia::render('Admin/Bookings/Index', [
+            'bookingFilterDiagnosticsEnabled' => (bool) config('diagnostics.booking_filter_logging_enabled'),
+            'bookingFilterIncludesInactive' => $includeInactive,
             'bookings' => $formatted,
             'lookups' => $lookups,
             'services' => $services,
@@ -831,6 +833,39 @@ class BookingsController extends Controller
             'closeouts' => $closeouts,
             // 'promotions' => $promotions
         ]);
+    }
+
+    public function logFilterDiagnostics(Request $request)
+    {
+        abort_if(Gate::denies('bookings_access'), 403);
+        if (! config('diagnostics.booking_filter_logging_enabled')) {
+            return response()->noContent();
+        }
+
+        $filters = $request->validate([
+            'view_mode' => ['required', 'in:day,week,range'],
+            'selected_date' => ['nullable', 'date_format:Y-m-d'],
+            'range_start' => ['nullable', 'date_format:Y-m-d'],
+            'range_end' => ['nullable', 'date_format:Y-m-d'],
+            'service_id' => ['required', 'integer', 'min:0'],
+            'cleared_service_id' => ['nullable', 'integer', 'min:1'],
+            'search_active' => ['required', 'boolean'],
+            'include_inactive' => ['required', 'boolean'],
+            'server_includes_inactive' => ['required', 'boolean'],
+            'show_empty_slots' => ['required', 'boolean'],
+            'received_rows' => ['required', 'integer', 'min:0'],
+            'before_service_filter' => ['required', 'integer', 'min:0'],
+            'after_service_filter' => ['required', 'integer', 'min:0'],
+            'matching_rows' => ['required', 'integer', 'min:0'],
+        ]);
+
+        Log::info('Admin bookings filter diagnostic', [
+            'user_id' => $request->user()->id,
+            'team_id' => $request->user()->team_id,
+            ...$filters,
+        ]);
+
+        return response()->noContent();
     }
 
     public function create(Request $request)
