@@ -96,12 +96,13 @@ function ServiceCheckboxGroup({ services = [], selectedIds = [], onChange }) {
     );
 }
 
-export default function Index({ auth, services = [], paymentTypes = [], wholesalers = [], promotions = [] }) {
+export default function Index({ auth, services = [], paymentTypes = [], wholesalers = [], promotions = [], canViewGiftVoucherSales = false }) {
     const { showToast } = useToast();
     const today = new Date();
     const defaultEnd = formatDate(today);
     const defaultStart = formatDate(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 30));
     const defaultMarketingStart = formatDate(new Date(today.getFullYear(), today.getMonth() - 2, today.getDate()));
+    const voucherToday = formatDate(new Date(today.getTime() - today.getTimezoneOffset() * 60_000));
 
     const [bookingFilters, setBookingFilters] = useState({
         start_date: defaultStart,
@@ -116,6 +117,12 @@ export default function Index({ auth, services = [], paymentTypes = [], wholesal
         service_id: '',
         type_payment_id: '',
         delivery: 'download',
+    });
+
+    const [giftVoucherFilters, setGiftVoucherFilters] = useState({
+        start_date: `${voucherToday.slice(0, 7)}-01`,
+        end_date: voucherToday,
+        delivery: 'preview',
     });
 
     const [manifestFilters, setManifestFilters] = useState({
@@ -189,6 +196,17 @@ export default function Index({ auth, services = [], paymentTypes = [], wholesal
     };
 
     const exportReport = async (report, filters) => {
+        if (report === 'online_gift_voucher_sales') {
+            if (!filters.start_date || !filters.end_date) {
+                showToast('Choose both payment dates.', 'error');
+                return;
+            }
+            if (filters.end_date < filters.start_date) {
+                showToast('The report end date must be on or after the start date.', 'error');
+                return;
+            }
+        }
+
         const params = buildParams(report, filters);
         if (filters.delivery === 'preview') {
             const dateError = previewDateError(filters);
@@ -621,6 +639,61 @@ export default function Index({ auth, services = [], paymentTypes = [], wholesal
                             </div>
                         </div>
                     </div>
+
+                    {canViewGiftVoucherSales && (
+                        <div className="border border-secondary-100 rounded-lg shadow-sm p-5">
+                            <div className="flex items-center gap-2 mb-4">
+                                <img src="/assets/icons/task-square.svg" alt="" className="w-5 h-5" />
+                                <span className="font-semibold text-lg text-gray-800">Online Gift Voucher Sales</span>
+                            </div>
+                            <p className="text-sm text-gray-600 mb-4">
+                                Shows paid online gift vouchers by payment date, including vouchers that have been redeemed.
+                            </p>
+                            <div className="grid gap-4">
+                                <div className="grid gap-4 md:grid-cols-2">
+                                    <div>
+                                        <label htmlFor="gift_voucher_start_date" className="text-[#161618] font-poppins text-[12px] font-normal leading-[130%]">
+                                            Payment Date From
+                                        </label>
+                                        <input
+                                            id="gift_voucher_start_date"
+                                            type="date"
+                                            className={inputClass}
+                                            value={giftVoucherFilters.start_date}
+                                            onChange={(e) => setGiftVoucherFilters(prev => ({ ...prev, start_date: e.target.value }))}
+                                        />
+                                    </div>
+                                    <div>
+                                        <label htmlFor="gift_voucher_end_date" className="text-[#161618] font-poppins text-[12px] font-normal leading-[130%]">
+                                            Payment Date To
+                                        </label>
+                                        <input
+                                            id="gift_voucher_end_date"
+                                            type="date"
+                                            className={inputClass}
+                                            value={giftVoucherFilters.end_date}
+                                            onChange={(e) => setGiftVoucherFilters(prev => ({ ...prev, end_date: e.target.value }))}
+                                        />
+                                    </div>
+                                </div>
+                                <CustomSelect
+                                    label="Delivery"
+                                    name="gift_voucher_delivery"
+                                    value={giftVoucherFilters.delivery}
+                                    onChange={(e) => setGiftVoucherFilters(prev => ({ ...prev, delivery: e.target.value }))}
+                                    options={deliveryOptions.filter(option => option.id !== 'email')}
+                                    showOption={false}
+                                />
+                                <div className="flex justify-end">
+                                    <BlueButton
+                                        title={reportButtonTitle(giftVoucherFilters.delivery, 'Gift Voucher Sales')}
+                                        width="w-[220px]"
+                                        onClick={() => exportReport('online_gift_voucher_sales', giftVoucherFilters)}
+                                    />
+                                </div>
+                            </div>
+                        </div>
+                    )}
 
                     <div className="border border-secondary-100 rounded-lg shadow-sm p-5">
                         <div className="flex items-center gap-2 mb-4">

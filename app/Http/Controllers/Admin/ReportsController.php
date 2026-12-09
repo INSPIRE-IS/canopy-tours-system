@@ -8,6 +8,7 @@ use App\Exports\Reports\BookingAdjustmentReportExport;
 use App\Exports\Reports\CheckInManifestReportExport;
 use App\Exports\Reports\FranchiseFeesReportExport;
 use App\Exports\Reports\MarketingOptInReportExport;
+use App\Exports\Reports\OnlineGiftVoucherSalesReportExport;
 use App\Exports\Reports\PaymentsReportExport;
 use App\Exports\Reports\PromoCodeUsageReportExport;
 use App\Exports\Reports\WholesalerUsageReportExport;
@@ -108,6 +109,7 @@ class ReportsController extends Controller
             'paymentTypes' => $paymentTypes,
             'wholesalers' => $wholesalers,
             'promotions' => $promotions,
+            'canViewGiftVoucherSales' => $this->canViewGiftVoucherSales(),
         ]);
     }
 
@@ -195,12 +197,20 @@ HTML;
 
     private function validateReportRequest(Request $request, bool $preview = false): array
     {
+        $isGiftVoucherSales = $request->input('report') === 'online_gift_voucher_sales';
+
+        if ($isGiftVoucherSales) {
+            abort_unless($this->canViewGiftVoucherSales(), 403);
+        }
+
         $dateRule = $preview ? ['required', 'date'] : ['nullable', 'date'];
 
         $validated = $request->validate([
-            'report' => 'required|in:bookings,payments,checkin_manifest,booking_adjustment,marketing_opt_in,franchise_fees,wholesaler_usage,promo_code_usage',
-            'start_date' => $dateRule,
-            'end_date' => $preview ? ['required', 'date', 'after_or_equal:start_date'] : $dateRule,
+            'report' => 'required|in:bookings,payments,checkin_manifest,booking_adjustment,marketing_opt_in,franchise_fees,wholesaler_usage,promo_code_usage,online_gift_voucher_sales',
+            'start_date' => $isGiftVoucherSales ? ['required', 'date_format:Y-m-d'] : $dateRule,
+            'end_date' => $isGiftVoucherSales
+                ? ['required', 'date_format:Y-m-d', 'after_or_equal:start_date']
+                : ($preview ? ['required', 'date', 'after_or_equal:start_date'] : $dateRule),
             'service_id' => 'nullable|exists:services,id',
             'service_ids' => 'nullable|array',
             'service_ids.*' => 'integer|exists:services,id',
@@ -217,7 +227,7 @@ HTML;
             'include_fitness' => 'nullable|in:0,1,true,false',
             'include_pregnancy' => 'nullable|in:0,1,true,false',
             'include_duplicate_checkins' => 'nullable|in:0,1,true,false',
-            'delivery' => 'nullable|in:download,email',
+            'delivery' => $isGiftVoucherSales ? 'nullable|in:download' : 'nullable|in:download,email',
         ]);
 
         if ($preview) {
@@ -232,6 +242,13 @@ HTML;
         }
 
         return $validated;
+    }
+
+    private function canViewGiftVoucherSales(): bool
+    {
+        $user = auth()->user();
+
+        return $user && (int) $user->team_id > 0 && $user->can('reports_access');
     }
 
     private function buildReport(array $validated, int $teamId): array
@@ -270,6 +287,9 @@ HTML;
                 $typePaymentId ? (int) $typePaymentId : null
             );
             $label = 'Payments';
+        } elseif ($validated['report'] === 'online_gift_voucher_sales') {
+            $export = new OnlineGiftVoucherSalesReportExport($teamId, $startDate, $endDate);
+            $label = 'Online Gift Voucher Sales';
         } elseif ($validated['report'] === 'checkin_manifest') {
             $export = new CheckInManifestReportExport(
                 $teamId,
