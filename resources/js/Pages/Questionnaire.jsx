@@ -33,10 +33,44 @@ const DEFAULT_INDEMNITY_DOCUMENT = {
   ],
 };
 
+const needsAdultSigner = (person) => person?.type === 'child' || String(person?.age_id ?? '') === '1';
+const authorityLabels = {
+  legal_guardian: "I am the child's legal guardian",
+  guardian_permission: "I have the legal guardian's express permission for the child to take part and for me to sign",
+};
+const usesSchoolConsentRecord = (person) => person?.use_school_consent_record
+  ?? Boolean(person?.school_consent_reference?.trim());
+
+const clearSignerDeclaration = (person) => ({
+  ...person,
+  signer_authority: '',
+  guardian_contact_name: '',
+  guardian_contact_phone: '',
+  use_school_consent_record: false,
+  school_consent_reference: '',
+  photo_video_consent: '',
+  signature: '',
+  is_agree: false,
+});
+
 const IndemnityTermsPreview = ({ document = DEFAULT_INDEMNITY_DOCUMENT, compact = false }) => (
   <div className={`rounded-xl border border-gray-200 bg-white text-left text-gray-700 ${compact ? 'max-h-64 overflow-y-auto p-4 text-xs' : 'p-5 text-sm'}`}>
     <h3 className="mb-3 text-center font-semibold text-gray-900">{document.title}</h3>
-    <div className="space-y-3">
+    {document.sections ? (
+      <div className="space-y-3">
+        <section className="space-y-2">
+          <h4 className="font-semibold text-gray-900">{document.notice.title}</h4>
+          <p>{document.notice.text}</p>
+        </section>
+        {document.sections.map(({ heading, paragraphs }) => (
+          <section key={heading} className="space-y-2">
+            <h4 className="font-semibold text-gray-900">{heading}</h4>
+            {paragraphs.map((paragraph) => <p key={paragraph}>{paragraph}</p>)}
+          </section>
+        ))}
+        {!compact && <p>{document.acceptance}</p>}
+      </div>
+    ) : <div className="space-y-3">
       {(document.definitions || []).map((definition, index) => (
         <p key={`definition-${index}`}>{definition}</p>
       ))}
@@ -45,16 +79,15 @@ const IndemnityTermsPreview = ({ document = DEFAULT_INDEMNITY_DOCUMENT, compact 
           <li key={`term-${index}`}>{term}</li>
         ))}
       </ol>
-    </div>
+    </div>}
   </div>
 );
 
 export default function BookingLookup({ auth, booking, bookings, bookingItem, questions = [], leadGuides, safetyGuides, typeGroups, ageGroups, typeGender, typeReferral, typeConfirmation, indemnityDocument = DEFAULT_INDEMNITY_DOCUMENT, canSendIndemnityEmail = true, forceAdultGuardianSelection = false, team }) {
+  const usesKarkloofIndemnity = indemnityDocument.version === 'karkloof-v2';
   const { props } = usePage();
   const { flash, old } = props;
   const mode = 'edit';
-  console.log("bookings", bookings);
-  console.log("questions", questions);
 
   const [prevNext, setPrevNext] = useState(1);
   const [continents, setContinents] = useState([]);
@@ -121,7 +154,8 @@ export default function BookingLookup({ auth, booking, bookings, bookingItem, qu
           .filter(p => p.type === "adult" && p.full_name != "")
           .map((p, i) => ({
             id: typeof p.customer_id == 'number' ? p.customer_id : i + 1,
-            name: p.full_name || "Unnamed Adult"
+            name: p.full_name || "Unnamed Adult",
+            persisted: Boolean(p.customer_id),
           }));
         setAdults(restoredAdults);
         if (selectedIndex >= 0) {
@@ -165,7 +199,6 @@ export default function BookingLookup({ auth, booking, bookings, bookingItem, qu
           ...qAnswers,
         };
       });
-      console.log("mapped", mapped);
       const adults = mapped?.filter(p => p.type === "adult");
       setAdults(adults);
       const params = new URLSearchParams(window.location.search);
@@ -178,7 +211,6 @@ export default function BookingLookup({ auth, booking, bookings, bookingItem, qu
         }
       }
       setData('customer_manifests', selectedIndex >= 0 ? markSelectedManifest(mapped, selectedIndex) : mapped);
-      console.log('--------------init data-------------', mapped);
     } else if (mode === "create") {
       reset(); // Clear form
     }
@@ -186,17 +218,15 @@ export default function BookingLookup({ auth, booking, bookings, bookingItem, qu
 
   useEffect(() => {
     if (data.customer_manifests && data.customer_manifests.length > 0) {
-      console.log('updated Adults', data.customer_manifests);
       const updatedAdults = data.customer_manifests
         .filter(p => p.type === "adult" && p.full_name != "")
         .map((p, i) => {
-          console.log("p", p);
           return ({
             id: typeof p.customer_id == 'number' ? p.customer_id : i + 1,
-            name: p.full_name || "Unnamed Adult"
+            name: p.full_name || "Unnamed Adult",
+            persisted: Boolean(p.customer_id),
           })
         });
-      console.log("updatedAdults", updatedAdults);
       setAdults(updatedAdults);
     }
 
@@ -353,11 +383,6 @@ export default function BookingLookup({ auth, booking, bookings, bookingItem, qu
   }, [selectedCountry]);
 
   const handlePrevNext = (number, index) => {
-    console.log('number', number);
-    console.log('index', index);
-    console.log('data', data);
-    console.log('bookings', bookings);
-    console.log('handle Prev Next ', data.customer_manifests);
     if (number == 1) {
       if (hasUnsavedChanges) {
         openConfirm({
@@ -463,7 +488,9 @@ export default function BookingLookup({ auth, booking, bookings, bookingItem, qu
 
   const selectedManifest = selected != null ? data.customer_manifests?.[selected] : null;
   const isMinorParticipant = String(selectedManifest?.age_id ?? '') === '1' || selectedManifest?.type === 'child';
-  const guardianDisplayName = selectedManifest?.guardian_name
+  const linkedSignerName = bookings?.customers?.find(({ customer }) =>
+    String(customer?.customer_id) === String(selectedManifest?.parent_id))?.customer?.full_name;
+  const guardianDisplayName = (usesKarkloofIndemnity && forceAdultGuardianSelection ? linkedSignerName : selectedManifest?.guardian_name)
     || adults.find((adult) => String(adult.id) === String(selectedManifest?.parent_id))?.name
     || selectedManifest?.parent_name
     || null;
@@ -480,16 +507,30 @@ export default function BookingLookup({ auth, booking, bookings, bookingItem, qu
         : 'Not captured',
     },
     {
-      label: 'Parent / guardian consent',
+      label: usesKarkloofIndemnity ? 'Adult signing' : 'Parent / guardian consent',
       value: isMinorParticipant
         ? (guardianDisplayName || 'Required but not captured as a signed statement')
         : 'Not applicable',
     },
-    { label: 'Photo / video consent', value: 'Included in point 9 - confirm if this should be separate' },
+    ...(usesKarkloofIndemnity && isMinorParticipant ? [
+      { label: 'Authority to sign', value: authorityLabels[selectedManifest?.signer_authority] },
+      ...(selectedManifest?.school_consent_reference ? [
+        { label: 'School consent reference', value: selectedManifest.school_consent_reference },
+      ] : selectedManifest?.guardian_contact_name ? [
+        { label: 'Legal guardian', value: selectedManifest.guardian_contact_name },
+        { label: 'Guardian phone', value: selectedManifest.guardian_contact_phone },
+      ] : []),
+    ] : []),
+    {
+      label: 'Photo / video consent',
+      value: usesKarkloofIndemnity
+        ? ({ yes: 'Given', no: 'Declined' }[selectedManifest?.photo_video_consent] || 'Not answered')
+        : 'Included in point 9 - confirm if this should be separate',
+    },
   ];
   const selectedEmail = selectedManifest?.email_address?.trim() || '';
   const signingPlace = data.signing_place?.trim() || team?.name || 'Canopy Tours';
-  const signatureLabel = isMinorParticipant ? 'Parent / guardian signature' : 'Signature';
+  const signatureLabel = isMinorParticipant ? (usesKarkloofIndemnity ? 'Authorised adult signature' : 'Parent / guardian signature') : 'Signature';
   const signingDate = new Intl.DateTimeFormat('en-ZA', {
     year: 'numeric',
     month: '2-digit',
@@ -507,7 +548,16 @@ export default function BookingLookup({ auth, booking, bookings, bookingItem, qu
     ...declarationRows,
   ];
   const sendIndemnityEmailBlocked = Boolean(data.send_indemnity_email) && (!selectedEmail || !canSendIndemnityEmail);
-  const isStep2Disabled = !selectedManifest?.age_id;
+  const adultDeclarationMissing = (person) => needsAdultSigner(person) && (
+    !Object.hasOwn(authorityLabels, person?.signer_authority)
+    || (person.signer_authority === 'guardian_permission' && (
+      usesSchoolConsentRecord(person)
+        ? !person.school_consent_reference?.trim()
+        : !person.guardian_contact_name?.trim() || !person.guardian_contact_phone?.trim()
+    ))
+  );
+  const returnForAdultDeclaration = usesKarkloofIndemnity && adultDeclarationMissing(selectedManifest);
+  const isStep2Disabled = !selectedManifest?.age_id || returnForAdultDeclaration;
   const isContinentStep = continents.length > 0 && countries.length === 0;
   const isCountryStep = countries.length > 0 && states.length === 0;
   const isProvinceStep = states.length > 0 && selectedCountry == "204";
@@ -551,7 +601,8 @@ export default function BookingLookup({ auth, booking, bookings, bookingItem, qu
   const isStep10Disabled = !selectedManifest?.gender || (selectedManifest?.gender == "2" && !selectedManifest?.pregnant) || isPregnancyBlocked;
   const isStep11Disabled = !selectedManifest?.is_fit || isFitBlocked;
   const isStep12Disabled = hasLunch && !selectedManifest?.lunch_option;
-  const isStep13Disabled = selectedManifest?.is_agree !== true;
+  const hasPhotoVideoChoice = ['yes', 'no'].includes(selectedManifest?.photo_video_consent);
+  const isStep13Disabled = selectedManifest?.is_agree !== true || (usesKarkloofIndemnity && !hasPhotoVideoChoice);
   const isStep14Disabled = !selectedManifest?.signature;
   const isSubmitDisabled = processing || sendIndemnityEmailBlocked;
 
@@ -586,16 +637,37 @@ export default function BookingLookup({ auth, booking, bookings, bookingItem, qu
     // }
     setHasUserChanges(true);
     setData(target, value);
-    console.log('data', data);
   };
 
   const handlePersonChange = (index, field, value) => {
     setHasUserChanges(true);
     setData((current) => {
-      const updated = (current.customer_manifests || []).map((person, idx) => (
-        idx === index ? { ...person, [field]: value } : person
-      ));
-      console.log('-------handle Person Change--------', updated);
+      const rows = current.customer_manifests || [];
+      const updated = rows.map((person, idx) => {
+        if (idx !== index) {
+          if (usesKarkloofIndemnity && forceAdultGuardianSelection && field === 'full_name' && rows[index]?.customer_id
+            && String(person.parent_id) === String(rows[index].customer_id) && !person.is_indemnity) {
+            return clearSignerDeclaration(person);
+          }
+          return person;
+        }
+        const signerChanged = usesKarkloofIndemnity && ['parent_id', 'guardian_name', 'signer_authority'].includes(field) && person[field] !== value;
+        const nextPerson = { ...(signerChanged ? clearSignerDeclaration(person) : person), [field]: value };
+        if (field === 'use_school_consent_record') {
+          if (value) {
+            nextPerson.guardian_contact_name = '';
+            nextPerson.guardian_contact_phone = '';
+          } else {
+            nextPerson.school_consent_reference = '';
+          }
+        }
+        if (usesKarkloofIndemnity && person[field] !== value
+          && ['use_school_consent_record', 'school_consent_reference', 'guardian_contact_name', 'guardian_contact_phone'].includes(field)) {
+          nextPerson.signature = '';
+          nextPerson.is_agree = false;
+        }
+        return nextPerson;
+      });
       return { ...current, customer_manifests: updated };
     });
   };
@@ -614,10 +686,15 @@ export default function BookingLookup({ auth, booking, bookings, bookingItem, qu
           if (field === 'gender' && String(value) !== '2') {
             nextPerson.pregnant = '';
           }
+          if (usesKarkloofIndemnity && field === 'age_id' && needsAdultSigner(person) !== needsAdultSigner(nextPerson)) {
+            return clearSignerDeclaration(nextPerson);
+          }
+          if (usesKarkloofIndemnity && ['photo_video_consent', 'is_agree'].includes(field) && person[field] !== value) {
+            nextPerson.signature = '';
+          }
 
           return nextPerson;
         });
-        console.log('-------handle Indemnity Change--------', updated);
         return { ...current, customer_manifests: markSelectedManifest(updated, selected) };
       });
 
@@ -636,12 +713,11 @@ export default function BookingLookup({ auth, booking, bookings, bookingItem, qu
 
   const handleSubmit = (e) => {
     e.preventDefault();
-    console.log('booking', booking);
-    console.log('handle Submit', data.customer_manifests);
     transform((payload) => {
       const selectedManifest = payload.customer_manifests?.[selected] ?? null;
       return {
         ...payload,
+        ...(usesKarkloofIndemnity ? { indemnity_version: indemnityDocument.version } : {}),
         selected_customer_id: selectedManifest?.customer_id ?? null,
         selected_booking_item_id: selectedManifest?.booking_item_id ?? null,
         customer_manifests: markSelectedManifest(payload.customer_manifests, selected),
@@ -713,6 +789,11 @@ export default function BookingLookup({ auth, booking, bookings, bookingItem, qu
               </div>
             </div>
           )}
+          {usesKarkloofIndemnity && (errors.indemnity_version || errors.customer_manifests) && (
+            <p className="mx-4 mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-700" role="alert">
+              {errors.indemnity_version || errors.customer_manifests}
+            </p>
+          )}
           {isComplete && (
             <div className="w-full px-4 pt-4">
               <div className="rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-700">
@@ -729,13 +810,14 @@ export default function BookingLookup({ auth, booking, bookings, bookingItem, qu
                 </span>
                 <div className="h-auto w-full sm:w-[90%] pl-7 sm:pl-0 overflow-x-auto">
                   {data?.customer_manifests?.map((person, index) => {
-                    // console.log("person", person);
                     const nameMissing = !person?.full_name?.trim();
+                    const needsSigner = person?.type === 'child' || (usesKarkloofIndemnity && needsAdultSigner(person));
+                    const useSchoolRecord = usesSchoolConsentRecord(person);
                     const guardianValue = forceAdultGuardianSelection
                       ? person?.parent_id
                       : (person?.guardian_name || (!Number.isFinite(Number(person?.parent_id)) ? person?.parent_id : ''));
-                    const guardianMissing = person?.type === "child" && !String(guardianValue || '').trim();
-                    const startDisabled = nameMissing || guardianMissing;
+                    const guardianMissing = needsSigner && !String(guardianValue || '').trim();
+                    const startDisabled = nameMissing || guardianMissing || (usesKarkloofIndemnity && adultDeclarationMissing(person));
                     return (
                       <div key={index} className="flex w-full justify-between border p-3 mb-4 rounded-lg">
                         <div className="flex w-full flex-col justify-between items-center mb-2 ">
@@ -753,20 +835,24 @@ export default function BookingLookup({ auth, booking, bookings, bookingItem, qu
                             title="Full Name"
                             field="full_name"
                             value={person.full_name}
+                            autoComplete="off"
+                            autoCorrect="off"
+                            spellCheck={false}
                             mode={mode}
                             handleChange={(field, value) => handlePersonChange(index, field, value)}
                             errors={errors}
                           />
-                          {person.type === "child" && (
+                          {needsSigner && (
                             <div className="w-full mb-4">
                               <label
+                                htmlFor={forceAdultGuardianSelection ? `parent_id_${index}` : `guardian_name_${index}`}
                                 className="text-[#161618] font-poppins text-[12px] font-normal  leading-[130%]"
                               >
-                                Parent / guardian full name
+                                {usesKarkloofIndemnity ? 'Full name of the adult signing' : 'Parent / guardian full name'}
                               </label>
                               {forceAdultGuardianSelection ? (
                                 <select
-                                  id="parent_id"
+                                  id={`parent_id_${index}`}
                                   name="parent_id"
                                   value={person.parent_id || ""}
                                   onChange={(e) => handlePersonChange(index, 'parent_id', e.target.value)}
@@ -778,11 +864,13 @@ export default function BookingLookup({ auth, booking, bookings, bookingItem, qu
 
                                 >
                                   <option value="">-- Enter adult first --</option>
-                                  {adults?.map(adult => {
+                                  {adults?.filter(adult => !usesKarkloofIndemnity || (adult.persisted && String(adult.id) !== String(person.customer_id))).map(adult => {
                                     // console.log("adult", adult);
                                     return (
                                       <option className="input-text rounded-[10px] border-gray-300" key={adult.id} value={adult.id}>
-                                        {adult.name}
+                                        {usesKarkloofIndemnity
+                                          ? bookings?.customers?.find(({ customer }) => String(customer?.customer_id) === String(adult.id))?.customer?.full_name || adult.name
+                                          : adult.name}
                                       </option>
                                     )
                                   })}
@@ -792,16 +880,65 @@ export default function BookingLookup({ auth, booking, bookings, bookingItem, qu
                                   id={`guardian_name_${index}`}
                                   name="guardian_name"
                                   type="text"
+                                  autoComplete="off"
+                                  autoCorrect="off"
+                                  spellCheck={false}
                                   value={person.guardian_name || (!Number.isFinite(Number(person.parent_id)) ? person.parent_id || "" : "")}
                                   onChange={(e) => handlePersonChange(index, 'guardian_name', e.target.value)}
                                   className="mt-1 block shadow-sm input-text rounded-[10px] border-gray-300 hover:border-black active:border-blue-600 w-full focus:outline-none focus:ring-0 focus:border-black"
                                   disabled={mode === "view"}
-                                  placeholder="Enter parent or guardian name"
+                                  placeholder={usesKarkloofIndemnity ? 'Enter the signing adult\'s name' : 'Enter parent or guardian name'}
                                 />
                               )}
                               {errors.parent_id && <div className="text-red-500 text-sm">{errors.parent_id}</div>}
                               {guardianMissing && (
-                                <div className="mt-1 text-xs text-red-600">Parent or guardian full name is required for a child.</div>
+                                <div className="mt-1 text-xs text-red-600">{usesKarkloofIndemnity ? 'Enter or select the adult signing for this child.' : 'Parent or guardian full name is required for a child.'}</div>
+                              )}
+                              {usesKarkloofIndemnity && person.is_indemnity != 1 && (
+                                <fieldset className="mt-4 space-y-2 text-sm">
+                                  <legend className="font-semibold">What gives you permission to sign for this child?</legend>
+                                  {Object.entries(authorityLabels).map(([value, label]) => (
+                                    <label key={value} className="flex items-start gap-2">
+                                      <input type="radio" name={`signer_authority_${index}`} value={value}
+                                        checked={person.signer_authority === value} disabled={mode === 'view'}
+                                        onChange={() => handlePersonChange(index, 'signer_authority', value)} />
+                                      {label}
+                                    </label>
+                                  ))}
+                                  {person.signer_authority === 'guardian_permission' && (
+                                    <div className="pt-2">
+                                      <CustomCheckbox
+                                        label="Use a school consent record"
+                                        name={`school_consent_option_${index}`}
+                                        checked={useSchoolRecord}
+                                        disabled={mode === 'view'}
+                                        onChange={(_, checked) => handlePersonChange(index, 'use_school_consent_record', checked)}
+                                      />
+                                      {useSchoolRecord && <p>Keep the school consent forms separately. Enter only the record reference here.</p>}
+                                      {(useSchoolRecord ? [
+                                        ['school_consent_reference', 'School consent record reference', 'text', 191],
+                                      ] : [
+                                        ['guardian_contact_name', 'Legal guardian full name', 'text', 191],
+                                        ['guardian_contact_phone', 'Legal guardian phone number', 'tel', 40],
+                                      ]).map(([field, label, type, maxLength]) => (
+                                        <label key={field} className="mt-2 block">
+                                          {label}
+                                          <input type={type} value={person[field] || ''} maxLength={maxLength}
+                                            className="mt-1 block w-full rounded-[10px] border-gray-300 shadow-sm"
+                                            autoComplete="off"
+                                            autoCorrect={field === 'guardian_contact_name' ? 'off' : undefined}
+                                            spellCheck={field === 'guardian_contact_name' ? false : undefined}
+                                            disabled={mode === 'view'}
+                                            onChange={(event) => handlePersonChange(index, field, event.target.value)} />
+                                          {errors[field] && <span className="text-red-600">{errors[field]}</span>}
+                                        </label>
+                                      ))}
+                                    </div>
+                                  )}
+                                  {(errors.signer_authority || errors.guardian_name) && (
+                                    <p className="text-red-600">{errors.signer_authority || errors.guardian_name}</p>
+                                  )}
+                                </fieldset>
                               )}
                             </div>
                           )}
@@ -860,6 +997,9 @@ export default function BookingLookup({ auth, booking, bookings, bookingItem, qu
                   <span className="text-btn-outline-gray">Next</span>
                 </button>
               </div>
+              {returnForAdultDeclaration && (
+                <p className="mt-3 text-center text-sm text-gray-700">For a participant under 18, go back and confirm who is signing before you continue.</p>
+              )}
             </div>
           )}
           {/* Continent Country  Province*/}
@@ -1285,9 +1425,32 @@ export default function BookingLookup({ auth, booking, bookings, bookingItem, qu
                 <div className="w-full mb-[8px] px-6 sm:px-[39px]">
                   <IndemnityTermsPreview document={indemnityDocument} compact />
                 </div>
+                {usesKarkloofIndemnity && (
+                  <fieldset className="mx-6 mb-3 space-y-2 rounded-lg border border-gray-300 p-3 text-sm sm:mx-[39px]">
+                    <legend id="photo-video-consent-title" className="px-1 font-semibold">Photo and video consent</legend>
+                    <p>{isMinorParticipant
+                      ? "May Canopy Tours use photos or videos of the child you're signing for in promotional content, including social media?"
+                      : 'May Canopy Tours use photos or videos of you in promotional content, including social media?'}</p>
+                    {isMinorParticipant && <p className="text-gray-600">Only choose Yes if you can give this permission for the child.</p>}
+                    <div className="grid grid-cols-2 gap-3 sm:gap-6" role="radiogroup" aria-labelledby="photo-video-consent-title" aria-required="true">
+                      {[['yes', 'Yes'], ['no', 'No']].map(([value, label]) => (
+                        <CustomRadio
+                          key={value}
+                          label={label}
+                          name="photo_video_consent"
+                          value={value}
+                          checked={selectedManifest?.photo_video_consent === value}
+                          onChange={handleIndemnityChange}
+                          errors={{}}
+                        />
+                      ))}
+                    </div>
+                    {errors.photo_video_consent && <p className="text-red-600">{errors.photo_video_consent}</p>}
+                  </fieldset>
+                )}
                 <div className="w-[100%] sm:w-full mb-[8px] px-6 sm:px-[39px]">
                   <CustomCheckboxQ
-                    label="I agree to the terms and conditions"
+                    label={usesKarkloofIndemnity ? 'I have read and agree to the indemnity terms.' : 'I agree to the terms and conditions'}
                     name="is_agree"
                     value={data.is_agree}
                     checked={data.customer_manifests[selected].is_agree}
@@ -1328,6 +1491,7 @@ export default function BookingLookup({ auth, booking, bookings, bookingItem, qu
                 </span>
                 <div className="h-auto w-full pl-7 sm:pl-0 mb-2">
                   <SignaturePad
+                    requireInk={usesKarkloofIndemnity}
                     value={data.customer_manifests[selected].signature}
                     onChange={(value) => handleIndemnityChange('signature', value)}
                   />

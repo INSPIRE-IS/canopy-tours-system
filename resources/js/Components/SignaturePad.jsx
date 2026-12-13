@@ -1,7 +1,7 @@
 import React, { useRef } from 'react';
 import SignatureCanvas from 'react-signature-canvas';
 
-export default function SignaturePad({ value, onChange }) {
+export default function SignaturePad({ value, onChange, requireInk = false }) {
   const sigPad = useRef(null);
 
   const clear = () => {
@@ -10,6 +10,10 @@ export default function SignaturePad({ value, onChange }) {
   };
 
   const save = () => {
+    if (requireInk && sigPad.current.isEmpty()) {
+      onChange('');
+      return;
+    }
     const data = sigPad.current.toDataURL('image/png');
     onChange(data);
   };

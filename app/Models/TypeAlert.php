@@ -9,6 +9,8 @@ class TypeAlert extends Model
 {
     use HasFactory;
 
+    public const PHOTO_VIDEO_DECLINED = 'photo_video_declined';
+
     protected $table = 'type_alerts';
 
     protected $fillable = [

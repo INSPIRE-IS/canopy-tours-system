@@ -20,9 +20,11 @@ use App\Models\TypeGroup;
 use App\Models\TypeReferral;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use RuntimeException;
 use Throwable;
 
 class IndemnityDocumentService
@@ -52,9 +54,27 @@ class IndemnityDocumentService
         ];
     }
 
-    public static function text(): string
+    public static function documentForTeam(?int $teamId): array
     {
-        $document = self::document();
+        return KarkloofIndemnity::appliesTo($teamId) ? KarkloofIndemnity::document() : self::document();
+    }
+
+    public static function text(?array $document = null): string
+    {
+        $document ??= self::document();
+
+        if (isset($document['sections'])) {
+            return implode("\n\n", [
+                $document['title'],
+                $document['notice']['title'],
+                $document['notice']['text'],
+                ...collect($document['sections'])->flatMap(fn ($section) => [
+                    $section['heading'],
+                    ...$section['paragraphs'],
+                ])->all(),
+                $document['acceptance'],
+            ]);
+        }
 
         return trim(implode("\n\n", [
             $document['title'],
@@ -69,7 +89,10 @@ class IndemnityDocumentService
         CustomerManifest $manifest,
         array $viewMeta = [],
         bool $emailRequested = false,
-        ?string $signingPlace = null
+        ?string $signingPlace = null,
+        ?array $document = null,
+        array $declarations = [],
+        ?string $signatureFilename = null,
     ): CustomerIndemnityDocument {
         $manifest->loadMissing([
             'customer',
@@ -83,11 +106,16 @@ class IndemnityDocumentService
         $customer = $manifest->customer;
         $service = $bookingItem?->service;
         $team = $service?->team;
-        $document = self::document();
-        $text = self::text();
+        $document ??= self::document();
+        $version = $document['version'] ?? self::VERSION;
+        $text = self::text($document);
         $answers = $this->answersSnapshot($manifest);
-        $signaturePath = $this->answerValue($answers, 'signature');
+        $signaturePath = $signatureFilename ?? $this->answerValue($answers, 'signature');
         $signatureDataUri = $this->signatureDataUri($signaturePath);
+        if ($declarations && !$signatureDataUri) {
+            throw new RuntimeException('The signed Karkloof indemnity requires its signature image.');
+        }
+        $signerName = $declarations['signer_name'] ?? $customer?->full_name;
         $signedAt = now();
         $uuid = (string) Str::uuid();
         $activityDate = $bookingItem?->booking_inventory?->getRawOriginal('date') ?? $bookingItem?->booking_inventory?->date;
@@ -96,7 +124,7 @@ class IndemnityDocumentService
 
         $snapshot = [
             'document' => $document,
-            'document_version' => self::VERSION,
+            'document_version' => $version,
             'booking' => [
                 'id' => $booking?->id,
                 'reference' => $booking?->reference,
@@ -107,7 +135,7 @@ class IndemnityDocumentService
             ],
             'signer' => [
                 'customer_id' => $customer?->id,
-                'name' => $customer?->full_name,
+                'name' => $signerName,
                 'email' => $customer?->email_address,
                 'phone' => $customer?->contact_number,
                 'guardian_name' => $this->guardianName($manifest, $answers),
@@ -125,6 +153,12 @@ class IndemnityDocumentService
             ],
         ];
 
+        if ($declarations) {
+            $snapshot['participant_name'] = $customer?->full_name;
+            $snapshot['declarations'] = $declarations;
+            $snapshot['signer']['signature_label'] = $declarations['signer_authority'] ? 'Authorised Adult Signature' : 'Signature';
+        }
+
         $pdf = Pdf::loadView('pdfs.signed-indemnity', [
             'document' => $document,
             'snapshot' => $snapshot,
@@ -136,18 +170,20 @@ class IndemnityDocumentService
         $pdfBytes = $pdf->output();
         $safeReference = preg_replace('/[^A-Za-z0-9_-]/', '-', (string) ($booking?->reference ?? $uuid));
         $pdfPath = sprintf('indemnities/%s/%s/%s.pdf', $booking?->team_id ?? 'global', $safeReference, $uuid);
-        Storage::disk('public')->put($pdfPath, $pdfBytes);
+        if (!Storage::disk('public')->put($pdfPath, $pdfBytes) && $declarations) {
+            throw new RuntimeException('Could not save the signed Karkloof indemnity PDF.');
+        }
 
         $record = CustomerIndemnityDocument::create([
             'uuid' => $uuid,
             'document_type' => 'checkin_indemnity',
-            'document_version' => self::VERSION,
+            'document_version' => $version,
             'indemnity_text' => $text,
             'indemnity_text_hash' => hash('sha256', $text),
             'document_snapshot' => $snapshot,
             'document_snapshot_hash' => hash('sha256', json_encode($snapshot, JSON_UNESCAPED_SLASHES)),
             'answers_snapshot' => $answers,
-            'signer_name' => $customer?->full_name,
+            'signer_name' => $signerName,
             'signer_email' => $customer?->email_address,
             'signer_phone' => $customer?->contact_number,
             'guardian_name' => $snapshot['signer']['guardian_name'],
@@ -172,7 +208,11 @@ class IndemnityDocumentService
         $this->createFileRecord($record, $pdfPath, $booking?->reference);
 
         if ($emailRequested && filled($customer?->email_address)) {
-            $this->sendEmail($record, $customer, $booking?->reference, $pdfBytes);
+            if ($declarations) {
+                DB::afterCommit(fn () => $this->sendEmail($record, $customer, $booking?->reference, $pdfBytes));
+            } else {
+                $this->sendEmail($record, $customer, $booking?->reference, $pdfBytes);
+            }
         }
 
         return $record;
