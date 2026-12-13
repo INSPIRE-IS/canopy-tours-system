@@ -129,7 +129,7 @@
         </tr>
         <tr>
             <th>Participant</th>
-            <td>{{ $snapshot['signer']['name'] ?? '-' }}</td>
+            <td>{{ $snapshot['participant_name'] ?? $snapshot['signer']['name'] ?? '-' }}</td>
             <th>Activity Time</th>
             <td>{{ isset($snapshot['booking']['activity_time']) ? substr((string) $snapshot['booking']['activity_time'], 0, 5) : '-' }}</td>
         </tr>
@@ -153,6 +153,17 @@
         </tr>
     </table>
 
+    @if(isset($document['sections']))
+    <h3>{{ $document['notice']['title'] }}</h3>
+    <p>{{ $document['notice']['text'] }}</p>
+    @foreach($document['sections'] as $section)
+        <h3>{{ $section['heading'] }}</h3>
+        @foreach($section['paragraphs'] as $paragraph)
+            <p>{{ $paragraph }}</p>
+        @endforeach
+    @endforeach
+    <p>{{ $document['acceptance'] }}</p>
+    @else
     <h3>Definitions</h3>
     @foreach(($document['definitions'] ?? []) as $definition)
         <p>{{ $definition }}</p>
@@ -164,15 +175,42 @@
             <li>{{ $term }}</li>
         @endforeach
     </ol>
+    @endif
 
     <h3>Captured Digital Acceptance</h3>
+    @php
+        $declarations = $snapshot['declarations'] ?? null;
+    @endphp
     <table>
         <tr>
             <th>Agreement Accepted</th>
-            <td>{{ collect($answers ?? [])->firstWhere('slug', 'is_agree')['answer'] ?? '-' }}</td>
-            <th>Guardian / Parent</th>
-            <td>{{ $snapshot['signer']['guardian_name'] ?? 'Not applicable' }}</td>
+            <td>{{ $declarations ? 'Yes' : (collect($answers ?? [])->firstWhere('slug', 'is_agree')['answer'] ?? '-') }}</td>
+            <th>{{ $declarations ? 'Signed by' : 'Guardian / Parent' }}</th>
+            <td>{{ $declarations ? $snapshot['signer']['name'] : ($snapshot['signer']['guardian_name'] ?? 'Not applicable') }}</td>
         </tr>
+        @if($declarations)
+            @if($declarations['signer_authority'])
+            <tr>
+                <th>Authority to Sign</th>
+                <td colspan="3">
+                    {{ $declarations['signer_authority'] === 'legal_guardian' ? '[X]' : '[ ]' }} I am the legal guardian<br>
+                    {{ $declarations['signer_authority'] === 'guardian_permission' ? '[X]' : '[ ]' }} I have the legal guardian's express permission
+                </td>
+            </tr>
+            @if($declarations['school_consent_reference'])
+            <tr><th>School Consent Reference</th><td colspan="3">{{ $declarations['school_consent_reference'] }}</td></tr>
+            @elseif($declarations['guardian_contact_name'])
+            <tr>
+                <th>Legal Guardian</th><td>{{ $declarations['guardian_contact_name'] }}</td>
+                <th>Guardian Phone</th><td>{{ $declarations['guardian_contact_phone'] }}</td>
+            </tr>
+            @endif
+            @endif
+            <tr>
+                <th>Photo and Video Consent</th>
+                <td colspan="3">{{ ['yes' => 'Given', 'no' => 'Declined'][$declarations['photo_video_consent'] ?? ''] ?? 'Not given' }}</td>
+            </tr>
+        @endif
         <tr>
             <th>Medical Condition</th>
             <td>{{ collect($answers ?? [])->firstWhere('slug', 'medical_id')['answer'] ?? '-' }}</td>

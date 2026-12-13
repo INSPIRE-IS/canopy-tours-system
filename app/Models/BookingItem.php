@@ -181,7 +181,7 @@ class BookingItem extends Model
     }
 
 
-    public function paxWithCustomers(bool $excludeGuides = true)
+    public function paxWithCustomers(bool $excludeGuides = true, bool $preferManifestType = false)
     {
 
         $paxList = collect();
@@ -237,7 +237,8 @@ class BookingItem extends Model
         $tot_amount = $this->booking_fee->tot_amount;
         // 1) Add actual customers first
         foreach ($this->customers as $customer) {
-            $paxType = $this->guessPaxType($customer) ?? 'adult';
+            $manifest = $this->manifestForCustomer($customer->id);
+            $paxType = ($preferManifestType ? $manifest?->type : null) ?? $this->guessPaxType($customer) ?? 'adult';
             if ($logCheckinDiagnostics) {
                 logger()->info('**********pax type****existing*********** ', [$paxType]);
             }
@@ -245,8 +246,6 @@ class BookingItem extends Model
             if ($excludeGuides && $paxType === 'guide') {
                 continue;
             }
-
-            $manifest = $this->manifestForCustomer($customer->id);
 
             // increment linked count for this type
             $linkedCounts[$paxType]++;
