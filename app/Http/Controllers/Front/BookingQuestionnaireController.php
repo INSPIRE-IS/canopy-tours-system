@@ -245,8 +245,10 @@ class BookingQuestionnaireController extends Controller
                     'error' => 'Booking not found',
                 ], 200);
             }
-            $indemnityDocument = IndemnityDocumentService::documentForTeam((int) ($bookingItem->booking?->team_id ?? $bookingItem->team_id));
-            $this->rememberIndemnityView($request, (int) $bookingItem->id, $customerId ? (int) $customerId : null, $indemnityDocument['version'] ?? IndemnityDocumentService::VERSION);
+            $teamId = $bookingItem->booking?->team_id ?? $bookingItem->team_id;
+            $team = Team::select('id', 'name', 'description', 'color')->with('file_image', 'file_logo')->find($teamId);
+            $indemnityDocument = IndemnityDocumentService::documentForSite($team?->name);
+            $this->rememberIndemnityView($request, (int) $bookingItem->id, $customerId ? (int) $customerId : null, $indemnityDocument['version']);
 
             $questionnaire = Questionnaire::where('service_id', $bookingItem->service_id)
                 ->where('season_id', $bookingItem->season_id)
@@ -345,7 +347,7 @@ class BookingQuestionnaireController extends Controller
                     $due = $price - $paid;
 
                     // $customers = $bookingItem->paxWithCustomers();
-                    $customers = $bookingItem->paxWithCustomers(preferManifestType: isset($indemnityDocument['version']));
+                    $customers = $bookingItem->paxWithCustomers(preferManifestType: true);
                     $logCheckinDiagnostics = (bool) config('diagnostics.checkin_logging_enabled', false);
 
                     $customers = $customers->map(function ($customer) use ($questions, $answers, $logCheckinDiagnostics) {
@@ -494,7 +496,6 @@ class BookingQuestionnaireController extends Controller
             $documents = collect(Questionnaire::DOCUMENTS);
             $typeConfirmation = TypeConfirmation::whereIn('id', [1, 2])->select('id', 'name')->get();
             $typeReferral = TypeReferral::select('id', 'name')->get();
-            $team = Team::select('id', 'name', 'description', 'color')->with('file_image', 'file_logo')->find($bookingItem->team_id);
             $settings = LookupItem::settingsForTeam($bookingItem->booking->team_id ?? $bookingItem->team_id);
 
             //dd($questions);
@@ -699,25 +700,17 @@ class BookingQuestionnaireController extends Controller
         $teamId = $settingsBookingItem?->booking?->team_id ?? $settingsBookingItem?->team_id;
         $questionnaireSettings = LookupItem::settingsForTeam($teamId);
         $forceAdultGuardianSelection = (bool) ($questionnaireSettings['force_adult_guardian_selection'] ?? false);
-        $isKarkloof = KarkloofIndemnity::appliesTo($teamId ? (int) $teamId : null);
-        $viewMeta = [];
-        $document = null;
-
-        if ($isKarkloof || isset($manifests['indemnity_version'])) {
-            $document = IndemnityDocumentService::documentForTeam($teamId ? (int) $teamId : null);
-            $viewMeta = $this->indemnityViewMeta($request, (int) $settingsBookingItem?->id);
-            if (!$isKarkloof || ($manifests['indemnity_version'] ?? null) !== $document['version']
-                || ($viewMeta['document_version'] ?? null) !== $document['version']
-                || (isset($viewMeta['expires']) && now()->timestamp >= $viewMeta['expires'])) {
-                throw ValidationException::withMessages(['indemnity_version' => 'Reopen your check-in link and review the current indemnity before signing.']);
-            }
+        $document = IndemnityDocumentService::documentForSite(Team::whereKey($teamId)->value('name'));
+        $viewMeta = $this->indemnityViewMeta($request, (int) $settingsBookingItem?->id);
+        if (($manifests['indemnity_version'] ?? null) !== $document['version']
+            || ($viewMeta['document_version'] ?? null) !== $document['version']
+            || (isset($viewMeta['expires']) && now()->timestamp >= $viewMeta['expires'])) {
+            throw ValidationException::withMessages(['indemnity_version' => 'Reopen your check-in link and review the current indemnity before signing.']);
         }
 
         try {
-            $stored = DB::transaction(function () use ($validated, $forceAdultGuardianSelection, $isKarkloof, $document, $viewMeta, $sendIndemnityEmail, $signingPlace) {
-                $bookingItem = $isKarkloof
-                    ? BookingItem::query()->lockForUpdate()->findOrFail($validated['booking_item_id'])
-                    : BookingItem::find($validated['booking_item_id']);
+            DB::transaction(function () use ($validated, $forceAdultGuardianSelection, $document, $viewMeta, $sendIndemnityEmail, $signingPlace) {
+                $bookingItem = BookingItem::query()->lockForUpdate()->findOrFail($validated['booking_item_id']);
                 $booking = Booking::find($bookingItem->booking_id);
                 $customer = Customer::find($validated['customer_id']);
                 $parentCustomerId = is_numeric($validated['parent_id'] ?? null)
@@ -728,46 +721,31 @@ class BookingQuestionnaireController extends Controller
                     $guardianName = Customer::whereKey($parentCustomerId)->value('full_name') ?: $guardianName;
                 }
 
-                $declarations = [];
-                $signatureBytes = null;
-                $signatureFilename = null;
-                $bookedGuestType = null;
-                if ($isKarkloof) {
-                    $participant = $customer
-                        ? $bookingItem->customers()->whereKey($customer->id)->first()
+                $participant = $customer ? $bookingItem->customers()->whereKey($customer->id)->first() : null;
+                if (!empty($validated['customer_id']) && !$participant) {
+                    throw ValidationException::withMessages(['customer_manifests' => 'This guest does not belong to this activity.']);
+                }
+                $existingManifest = $participant ? $bookingItem->customer_manifests()
+                    ->where('customer_id', $participant->id)->first() : null;
+                $bookedGuestType = $existingManifest?->type ?? (filled($participant?->parent_id) || ($validated['type'] ?? null) === 'child' ? 'child' : 'adult');
+                $minor = $bookedGuestType === 'child' || (string) ($validated['age_id'] ?? '') === '1';
+                if ($minor && $forceAdultGuardianSelection) {
+                    $adult = $parentCustomerId && $parentCustomerId !== (int) $participant?->id
+                        ? $bookingItem->customers()->whereKey($parentCustomerId)->first()
                         : null;
-                    if (!empty($validated['customer_id']) && !$participant) {
-                        throw ValidationException::withMessages(['customer_manifests' => 'This guest does not belong to this activity.']);
-                    }
-                    $existingManifest = $participant ? $bookingItem->customer_manifests()
-                        ->where('customer_id', $participant->id)->first() : null;
-                    if ($existingManifest?->is_indemnity) {
-                        throw ValidationException::withMessages(['customer_manifests' => 'This guest has already signed the indemnity. Reopen check-in to select another guest.']);
-                    }
-
-                    $bookedGuestType = $existingManifest?->type ?? (filled($participant?->parent_id) || ($validated['type'] ?? null) === 'child' ? 'child' : 'adult');
-                    $minor = $bookedGuestType === 'child'
-                        || (string) ($validated['age_id'] ?? '') === '1';
-                    if ($minor) {
-                        if ($forceAdultGuardianSelection) {
-                            $adult = $parentCustomerId && $parentCustomerId !== (int) $participant?->id
-                                ? $bookingItem->customers()->whereKey($parentCustomerId)->first()
-                                : null;
-                            $adultIsChild = $adult && $bookingItem->customer_manifests()
-                                ->where('customer_id', $adult->id)->where('type', 'child')->exists();
-                            $guardianName = $adult && !$adultIsChild && !$adult->parent_id && (string) $adult->age !== '1'
-                                ? $adult->full_name : null;
-                        }
-                    }
-                    $declarations = KarkloofIndemnity::declarations($validated, $minor, $minor ? $guardianName : null);
-                    $signature = $validated['signature'] ?? null;
-                    $prefix = 'data:image/png;base64,';
-                    if (is_string($signature) && str_starts_with($signature, $prefix) && strlen($signature) <= 2_000_000) {
-                        $signatureBytes = base64_decode(substr($signature, strlen($prefix)), true);
-                    }
-                    if (!$signatureBytes || !str_starts_with($signatureBytes, "\x89PNG\r\n\x1a\n")) {
-                        throw ValidationException::withMessages(['signature' => 'Please draw and save your signature before submitting.']);
-                    }
+                    $adultIsChild = $adult && $bookingItem->customer_manifests()
+                        ->where('customer_id', $adult->id)->where('type', 'child')->exists();
+                    $guardianName = $adult && !$adultIsChild && !$adult->parent_id && (string) $adult->age !== '1'
+                        ? $adult->full_name : null;
+                }
+                $declarations = KarkloofIndemnity::declarations($validated, $minor, $minor ? $guardianName : null);
+                $signature = $validated['signature'] ?? null;
+                $prefix = 'data:image/png;base64,';
+                $signatureBytes = is_string($signature) && str_starts_with($signature, $prefix) && strlen($signature) <= 2_000_000
+                    ? base64_decode(substr($signature, strlen($prefix)), true)
+                    : false;
+                if (!$signatureBytes || !str_starts_with($signatureBytes, "\x89PNG\r\n\x1a\n")) {
+                    throw ValidationException::withMessages(['signature' => 'Please draw and save your signature before submitting.']);
                 }
 
                 if (!$customer) {
@@ -874,9 +852,7 @@ class BookingQuestionnaireController extends Controller
                 if ($enabledSlugs->contains('is_fit') && (string) ($validated['is_fit'] ?? '') === '2') {
                     $requiredErrors['is_fit'] = 'This activity cannot proceed if you are not fit enough to walk 1km in steep terrain. Please urgently discuss this with staff before proceeding with the questionnaire.';
                 }
-                $isMinorParticipant = $isKarkloof
-                    ? $declarations['signer_authority'] !== null
-                    : (($validated['type'] ?? null) === 'child' || (string) ($validated['age_id'] ?? '') === '1');
+                $isMinorParticipant = $minor;
                 if ($enabledSlugs->contains('parent_id') && $isMinorParticipant) {
                     $guardianValue = $forceAdultGuardianSelection
                         ? ($validated['parent_id'] ?? null)
@@ -962,57 +938,46 @@ class BookingQuestionnaireController extends Controller
                     ],
                     [
                         'is_indemnity' => 1,
-                        ...($isKarkloof ? ['type' => $bookedGuestType] : []),
+                        'type' => $bookedGuestType,
                         'guardian_name' => $isMinorParticipant ? $guardianName : null,
                         'team_id' => $bookingItem?->booking?->team_id ?? $bookingItem?->team_id ?? $validated['team_id'] ?? null,
                     ]
                 );
 
 
-                // Optionally save the signature as a file
-                if (!empty($validated['signature'])) {
-                    // $questionAnswerSignature = QuestionAnswer::where('booking_item_id', $validated['booking_item_id'],)
-                    //     ->where('customer_id', $validated['customer_id'])
-                    //     ->whereIsNull('signature')
-                    //     ->first();
-                    $image = str_replace('data:image/png;base64,', '', $validated['signature']);
-                    $image = str_replace(' ', '+', $image);
-                    $filename = 'signature_' . ($isKarkloof ? Str::uuid() : time()) . '.png';
-                    if (!Storage::disk('public')->put("signatures/{$filename}", $signatureBytes ?? base64_decode($image)) && $isKarkloof) {
-                        throw new \RuntimeException('Could not save the Karkloof indemnity signature.');
-                    }
-                    $signatureFilename = $filename;
+                $filename = 'signature_' . Str::uuid() . '.png';
+                if (!Storage::disk('public')->put("signatures/{$filename}", $signatureBytes)) {
+                    throw new \RuntimeException('Could not save the indemnity signature.');
+                }
 
-                    $signatureTypeFileId = TypeFile::where('name', 'signature')->value('id');
-                    if (!$signatureTypeFileId) {
-                        Log::warning('Signature type_file_id missing; saving file without type reference.', [
-                            'booking_item_id' => $validated['booking_item_id'] ?? null,
-                            'customer_id' => $validated['customer_id'] ?? null,
-                            'team_id' => $bookingItem->team_id ?? null,
-                        ]);
-                    }
-
-                    File::create([
-                        'team_id' => $bookingItem->team_id,
-                        'table_name' => 'customers',
-                        'table_row_id' => $validated['customer_id'],
-                        'file_name' => $filename,
-                        'file_type' => 'image/png',
-                        'type_file_id' => $signatureTypeFileId,
-                        'path' => "signatures/{$filename}",
+                $signatureTypeFileId = TypeFile::where('name', 'signature')->value('id');
+                if (!$signatureTypeFileId) {
+                    Log::warning('Signature type_file_id missing; saving file without type reference.', [
+                        'booking_item_id' => $validated['booking_item_id'] ?? null,
+                        'customer_id' => $validated['customer_id'] ?? null,
+                        'team_id' => $bookingItem->team_id ?? null,
                     ]);
+                }
 
-                    $q = $questions->firstWhere('slug', 'signature');
-                    if ($q || !$isKarkloof) {
-                        QuestionAnswer::updateOrCreate(
-                            [
-                                'booking_item_id' => $validated['booking_item_id'],
-                                'customer_id'     => $validated['customer_id'],
-                                'question_id'     => $q->id,
-                            ],
-                            ['answer' => $filename]
-                        );
-                    }
+                File::create([
+                    'team_id' => $bookingItem->team_id,
+                    'table_name' => 'customers',
+                    'table_row_id' => $validated['customer_id'],
+                    'file_name' => $filename,
+                    'file_type' => 'image/png',
+                    'type_file_id' => $signatureTypeFileId,
+                    'path' => "signatures/{$filename}",
+                ]);
+
+                if ($q = $questions->firstWhere('slug', 'signature')) {
+                    QuestionAnswer::updateOrCreate(
+                        [
+                            'booking_item_id' => $validated['booking_item_id'],
+                            'customer_id'     => $validated['customer_id'],
+                            'question_id'     => $q->id,
+                        ],
+                        ['answer' => $filename]
+                    );
                 }
                 if ((string) ($validated['medical_id'] ?? '') === '1') {
                     $alert = Alert::create([
@@ -1191,33 +1156,13 @@ class BookingQuestionnaireController extends Controller
                     }
                 }
 
-                if ($isKarkloof) {
-                    app(IndemnityDocumentService::class)->generateForManifest(
-                        $customerManifest, $viewMeta, $sendIndemnityEmail, $signingPlace, $document, $declarations, $signatureFilename
-                    );
-                    if ($declarations['photo_video_consent'] === 'no') {
-                        $this->createPhotoVideoDeclinedAlert($booking, $bookingItem, $customer, $customerManifest);
-                    }
+                app(IndemnityDocumentService::class)->generateForManifest(
+                    $customerManifest, $viewMeta, $sendIndemnityEmail, $signingPlace, $document, $declarations, $filename
+                );
+                if ($declarations['photo_video_consent'] === 'no') {
+                    $this->createPhotoVideoDeclinedAlert($booking, $bookingItem, $customer, $customerManifest);
                 }
-
-                return [
-                    'booking' => $booking,
-                    'booking_item_id' => $bookingItem->id,
-                    'customer_id' => $customer->id,
-                    'customer_manifest_id' => $customerManifest->id,
-                ];
             });
-            $booking = $stored['booking'];
-            $viewMeta = $this->indemnityViewMeta($request, (int) $stored['booking_item_id'], (int) $stored['customer_id']);
-            $manifest = CustomerManifest::with([
-                'customer',
-                'booking_item.booking',
-                'booking_item.service.team',
-                'booking_item.booking_inventory.inventory_time_slot',
-            ])->find($stored['customer_manifest_id']);
-            if ($manifest && !$isKarkloof) {
-                app(IndemnityDocumentService::class)->generateForManifest($manifest, $viewMeta, $sendIndemnityEmail, $signingPlace);
-            }
 
             $bookingItemId = collect($manifests['customer_manifests'] ?? [])->first()['booking_item_id'] ?? null;
             $bookingItem = $bookingItemId
@@ -1270,7 +1215,7 @@ class BookingQuestionnaireController extends Controller
             Log::error('Booking Questionnaire failed and rolled back', [
                 'message' => $e->getMessage(),
                 'trace' => $e->getTraceAsString(),
-                'input' => $isKarkloof ? ['booking_item_id' => $validated['booking_item_id'] ?? null] : $validated,
+                'booking_item_id' => $validated['booking_item_id'] ?? null,
             ]);
             return back()->withInput()->with([
                 'error' => 'Something went wrong while saving your booking. Please try again.',

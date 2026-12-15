@@ -54,9 +54,11 @@ class IndemnityDocumentService
         ];
     }
 
-    public static function documentForTeam(?int $teamId): array
+    public static function documentForSite(?string $siteName): array
     {
-        return KarkloofIndemnity::appliesTo($teamId) ? KarkloofIndemnity::document() : self::document();
+        $karkloofWording = preg_match('/^karkloof\b/i', trim((string) $siteName)) === 1;
+
+        return KarkloofIndemnity::document($karkloofWording);
     }
 
     public static function text(?array $document = null): string
