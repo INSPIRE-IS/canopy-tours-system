@@ -10,11 +10,11 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
 use Inertia\Testing\AssertableInertia;
 
-function karkloofIndemnityFixture(bool $minor): array
+function karkloofIndemnityFixture(bool $minor, string $siteName = 'Karkloof Canopy Tour'): array
 {
     Storage::fake('public');
-    $teamId = DB::table('teams')->insertGetId(['name' => 'Karkloof test']);
-    config(['indemnity.karkloof_team_id' => $teamId]);
+    $teamId = DB::table('teams')->insertGetId(['name' => $siteName]);
+    $version = IndemnityDocumentService::documentForSite($siteName)['version'];
     $serviceId = DB::table('services')->insertGetId(['name' => 'Test Canopy Tour', 'capacity' => 8, 'team_id' => $teamId]);
     $seasonId = DB::table('seasons')->insertGetId([
         'name' => 'Test Season', 'start_date' => '2032-01-01', 'end_date' => '2032-12-31',
@@ -58,21 +58,20 @@ function karkloofIndemnityFixture(bool $minor): array
             'booking_item_id' => $bookingItemId, 'reference' => 'REF-KCTTEST',
         ]),
         'session' => ["indemnity_viewed.{$bookingItemId}.booking" => [
-            'document_version' => KarkloofIndemnity::VERSION, 'expires' => now()->addHour()->timestamp,
+            'document_version' => $version, 'expires' => now()->addHour()->timestamp,
         ]],
-        'payload' => ['indemnity_version' => KarkloofIndemnity::VERSION, 'customer_manifests' => [$manifest]],
+        'payload' => ['indemnity_version' => $version, 'customer_manifests' => [$manifest]],
     ];
 }
 
-it('limits the Karkloof wording to its configured site', function () {
-    config(['indemnity.karkloof_team_id' => 3]);
-    expect(IndemnityDocumentService::documentForTeam(3)['version'])->toBe(KarkloofIndemnity::VERSION)
-        ->and(IndemnityDocumentService::documentForTeam(4))->toBe(IndemnityDocumentService::document())
+it('uses named Karkloof wording only at Karkloof and revised generic wording elsewhere', function () {
+    expect(IndemnityDocumentService::documentForSite('Karkloof Canopy Tour')['version'])->toBe(KarkloofIndemnity::VERSION)
         ->and(IndemnityDocumentService::text(KarkloofIndemnity::document()))->toContain('Mpathana Farm Property CC')
         ->not->toContain('gross negligence', 'Harness no.', 'Witness 1');
 
-    config(['indemnity.karkloof_team_id' => null]);
-    expect(IndemnityDocumentService::documentForTeam(3))->toBe(IndemnityDocumentService::document());
+    expect(IndemnityDocumentService::text(IndemnityDocumentService::documentForSite('Other Site')))
+        ->toContain('site operator', 'Optional photo and video consent')
+        ->not->toContain('Mpathana Farm Property CC', 'Karkloof Canopy', 'I allow Canopy Tours to use any pictures');
 });
 
 it('does not accept a new declaration without the signed check-in session and rejects a missing authority for a booked child', function () {
@@ -137,8 +136,6 @@ it('stores the actual signer and participant, the reviewed wording, and the decl
     $this->get($url)->assertInertia(fn (AssertableInertia $page) => $page
         ->has('bookings.customers', 1)
         ->where('bookings.customers.0.customer.type', $minor ? 'child' : 'adult'));
-    $this->postJson(route('booking-questionnaire.store'), $payload)
-        ->assertUnprocessable()->assertJsonValidationErrors('customer_manifests');
     $this->assertDatabaseCount('customer_indemnity_documents', 1);
     $this->assertDatabaseCount('alerts', $declarations['photo_video_consent'] === 'no' ? 1 : 0);
 })->with([
@@ -201,15 +198,58 @@ it('shows one refusal notification on the dashboard and in the bell for site man
             ->where('auth.user.alerts.0.alert_text', $text));
 });
 
-it('keeps the original signing document when the site does not use the new version', function () {
-    ['payload' => $payload] = karkloofIndemnityFixture(false);
-    config(['indemnity.karkloof_team_id' => null]);
-    unset($payload['indemnity_version']);
+it('uses the revised signing flow at another site without an environment setting', function () {
+    ['checkin_url' => $url, 'payload' => $payload] = karkloofIndemnityFixture(false, 'Other Site');
 
+    $this->get($url)->assertInertia(fn (AssertableInertia $page) => $page
+        ->component('Questionnaire')->where('indemnityDocument.version', 'canopy-v2'));
+    $this->postJson(route('booking-questionnaire.store'), $payload)
+        ->assertUnprocessable()->assertJsonValidationErrors('photo_video_consent');
+
+    $payload['customer_manifests'][0]['photo_video_consent'] = 'yes';
     $this->post(route('booking-questionnaire.store'), $payload)->assertSessionHasNoErrors();
 
     $document = CustomerIndemnityDocument::sole();
-    expect($document->document_version)->toBe(IndemnityDocumentService::VERSION)
-        ->and($document->indemnity_text)->toBe(IndemnityDocumentService::text());
+    expect($document->document_version)->toBe('canopy-v2')
+        ->and($document->indemnity_text)->not->toContain('Karkloof Canopy');
     $this->assertDatabaseCount('alerts', 0);
+});
+
+it('lets a signed guest correct their consent with a fresh signature and shows only the newest PDF on the manifest', function () {
+    ['team_id' => $teamId, 'checkin_url' => $url, 'payload' => $payload] = karkloofIndemnityFixture(false);
+    $payload['customer_manifests'][0]['photo_video_consent'] = 'no';
+    $this->get($url)->assertOk();
+    $this->post(route('booking-questionnaire.store'), $payload)->assertSessionHasNoErrors();
+    $first = CustomerIndemnityDocument::sole();
+    $originalPdf = Storage::disk('public')->get($first->signed_pdf_path);
+
+    $this->travel(1)->seconds();
+    $this->get($url)->assertOk();
+    $corrected = $payload;
+    $corrected['customer_manifests'][0]['photo_video_consent'] = 'yes';
+    unset($corrected['customer_manifests'][0]['signature']);
+    $this->postJson(route('booking-questionnaire.store'), $corrected)
+        ->assertUnprocessable()->assertJsonValidationErrors('signature');
+
+    $payload['customer_manifests'][0]['photo_video_consent'] = 'yes';
+    $this->post(route('booking-questionnaire.store'), $payload)->assertSessionHasNoErrors();
+    $latest = CustomerIndemnityDocument::where('id', '!=', $first->id)->sole();
+    expect($latest->signed_at->gt($first->signed_at))->toBeTrue()
+        ->and($latest->customer_manifest_id)->toBe($first->customer_manifest_id)
+        ->and($latest->document_snapshot['declarations']['photo_video_consent'])->toBe('yes')
+        ->and($latest->signature_path)->not->toBe($first->signature_path)
+        ->and($first->fresh()->document_snapshot['declarations']['photo_video_consent'])->toBe('no')
+        ->and(Storage::disk('public')->get($first->signed_pdf_path))->toBe($originalPdf);
+    $this->assertDatabaseCount('customer_manifests', 1);
+    $this->assertDatabaseCount('alerts', 1);
+
+    $staffId = DB::table('users')->insertGetId([
+        'name' => 'Staff', 'surname' => 'Tester', 'email' => 'staff@example.test',
+        'email_verified_at' => now(), 'password' => 'not-used-for-login', 'team_id' => $teamId,
+    ]);
+    $this->actingAs(User::findOrFail($staffId))->get(route('admin.bookings.add', [
+        'booking' => $latest->booking_id, 'booking_item_id' => $latest->booking_item_id,
+    ]))->assertInertia(fn (AssertableInertia $page) => $page->component('Admin/Bookings/Add')
+        ->has('manifest', 1)
+        ->where('manifest.0.signed_indemnity_document.id', $latest->id));
 });

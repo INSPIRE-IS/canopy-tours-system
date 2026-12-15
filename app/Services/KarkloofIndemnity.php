@@ -13,13 +13,6 @@ final class KarkloofIndemnity
 
     public const GUARDIAN_PERMISSION = 'guardian_permission';
 
-    public static function appliesTo(?int $teamId): bool
-    {
-        $configuredTeamId = (int) config('indemnity.karkloof_team_id');
-
-        return $configuredTeamId > 0 && $teamId === $configuredTeamId;
-    }
-
     public static function declarations(array $input, bool $minor, ?string $signerName): array
     {
         $rules = [
@@ -55,11 +48,11 @@ final class KarkloofIndemnity
         ];
     }
 
-    public static function document(): array
+    public static function document(bool $karkloofWording = true): array
     {
         return [
-            'version' => self::VERSION,
-            'title' => 'Karkloof Canopy Tour - Indemnity Disclaimer and Waiver',
+            'version' => $karkloofWording ? self::VERSION : 'canopy-v2',
+            'title' => $karkloofWording ? 'Karkloof Canopy Tour - Indemnity Disclaimer and Waiver' : 'Canopy Tours - Indemnity Disclaimer and Waiver',
             'notice' => [
                 'title' => 'Important Risk and Liability Notice',
                 'text' => 'The Canopy Tour involves height and speed. A fall, collision or other incident can cause serious injury or death. This form asks you to accept specified risks, limits certain claims and may require you to reimburse or indemnify Canopy Tours. Read it before agreeing to take part and ask staff to explain anything you do not understand.',
@@ -68,7 +61,9 @@ final class KarkloofIndemnity
                 [
                     'heading' => '1. Who and what this form covers',
                     'paragraphs' => [
-                        '"Canopy Tours" means Karkloof Canopy (Pty) Ltd t/a Karkloof Canopy Tours, Tree Top Tours (Pty) Ltd, Karkloof Tree Living (Pty) Ltd, Moyana Leisure (Pty) Ltd, Rockwood Leisure (Pty) Ltd, the Thomas Hancock Family Trust or Nicholas Hancock as owners of properties used for the activity, and Mpathana Farm Property CC. It includes their respective holding companies, subsidiaries, affiliates, employees, directors, members, agents, shareholders and representatives involved in the activity.',
+                        $karkloofWording
+                            ? '"Canopy Tours" means Karkloof Canopy (Pty) Ltd t/a Karkloof Canopy Tours, Tree Top Tours (Pty) Ltd, Karkloof Tree Living (Pty) Ltd, Moyana Leisure (Pty) Ltd, Rockwood Leisure (Pty) Ltd, the Thomas Hancock Family Trust or Nicholas Hancock as owners of properties used for the activity, and Mpathana Farm Property CC. It includes their respective holding companies, subsidiaries, affiliates, employees, directors, members, agents, shareholders and representatives involved in the activity.'
+                            : '"Canopy Tours" means the operating company, site operator, land or property owners, and their respective holding companies, subsidiaries, affiliates, employees, directors, members, agents, shareholders, contractors and representatives involved in the activity.',
                         '"Activity" includes the canopy tour and related activities, including the safety briefing, equipment fitting, ziplines, platforms, bridges, paths, walking and hiking, team-building games and activities, any guided abseil, and vehicle transport offered or arranged by Canopy Tours, including through an engaged third party.',
                         '"Participant" means the person named in the signing section. An adult signing for a participant under 18 confirms their authority under clause 2.5 and gives the acknowledgements and undertakings in this form on the child\'s behalf.',
                     ],
