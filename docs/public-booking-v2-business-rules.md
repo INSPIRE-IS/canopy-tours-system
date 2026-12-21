@@ -82,6 +82,9 @@ Read this before changing the public booking checkout, holds, public extras, Pay
 2. Check `public_booking_holds` for ownership, expiry, cancellation, completion, and linked `booking_id`.
 3. Check `bookings`, `booking_items`, `booking_inventories`, `booking_fees`, `booking_extras`, `invoices`, and `booking_terms_acceptances` for transaction consistency.
 4. Check `gateway_logs` for submit/notify/return/cancel events and validation messages.
+   For a historical dispute, run `php artisan payfast:reconcile --team=SITE_ID --reference=BOOKING_REF --from=YYYY-MM-DD --to=YYYY-MM-DD`
+   on production. It uses the live PayFast merchant ID and passphrase to compare funds-received entries against the booking's stored checkout attempts.
+   It does not update bookings or send email. A failed history request is not evidence of non-payment.
 5. Check `booking_payments`, `booking_extra_payment_allocations`, `audit_logs`, and late-payment alerts.
 6. Reproduce with the focused V2 checkout, expiry, payment, report-preview, and frontend-state tests before changing rules.
 
