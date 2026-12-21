@@ -108,7 +108,24 @@ it('refuses to use sandbox credentials for a production lookup', function () {
     Http::fake();
 
     $this->artisan('payfast:reconcile', $options)
-        ->expectsOutput('Unable to verify: this site needs its own live PayFast merchant ID and passphrase.')
+        ->expectsOutput('Unable to verify: no request was sent to PayFast.')
+        ->expectsOutput('- The site PayFast gateway is not set to live mode.')
+        ->assertExitCode(1);
+    Http::assertNothingSent();
+});
+
+it('reports which site credentials are missing without exposing their values', function () {
+    $options = payfastReconciliationFixture();
+    GatewayConfig::where('team_id', $options['--team'])->firstOrFail()
+        ->update(['config' => ['merchant_id' => 'invalid-id', 'passphrase' => '']]);
+    allowPayfastReconciliationInTest();
+    Http::fake();
+
+    $this->artisan('payfast:reconcile', $options)
+        ->expectsOutput('Unable to verify: no request was sent to PayFast.')
+        ->expectsOutput('- The site Merchant ID is missing or is not exactly eight digits.')
+        ->expectsOutput('- The site PayFast Passphrase is blank.')
+        ->doesntExpectOutputToContain('invalid-id')
         ->assertExitCode(1);
     Http::assertNothingSent();
 });
