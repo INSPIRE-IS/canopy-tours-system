@@ -9,6 +9,7 @@ use App\Models\GatewayLog;
 use Illuminate\Console\Command;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
 use RuntimeException;
 use Symfony\Component\Console\Formatter\OutputFormatter;
@@ -69,14 +70,37 @@ class ReconcilePayfastBooking extends Command
             return self::FAILURE;
         }
 
-        $config = GatewayConfig::where('gateway_id', $gatewayId)->where('team_id', $teamId)->first()
-            ?? GatewayConfig::where('gateway_id', $gatewayId)->whereNull('team_id')->first();
-        $credentials = $config ? $config->config : config('payfast');
+        $config = GatewayConfig::where('gateway_id', $gatewayId)->where('team_id', $teamId)->first();
+        $logContext = ['team_id' => (int) $teamId, 'booking_id' => $booking->id];
+        if (! $config) {
+            Log::warning('PayFast reconciliation stopped before API request', $logContext + ['issues' => ['site_config_missing']]);
+            $this->error('Unable to verify: this site has no PayFast gateway configuration.');
+
+            return self::FAILURE;
+        }
+
+        $credentials = $config->config;
         $merchantId = (string) ($credentials['merchant_id'] ?? '');
         $passphrase = (string) ($credentials['passphrase'] ?? '');
-        if (($config?->is_sandbox ?? config('payfast.is_sandbox')) !== false
-            || ! preg_match('/\A[0-9]{8}\z/', $merchantId) || trim($passphrase) === '') {
-            $this->error('Unable to verify: PayFast must be configured for live mode with a merchant ID and passphrase.');
+        $issues = [];
+        if ($config->is_sandbox !== false) {
+            $issues['not_live'] = 'The site PayFast gateway is not set to live mode.';
+        }
+        if (! preg_match('/\A[0-9]{8}\z/', $merchantId)) {
+            $issues['invalid_merchant_id'] = 'The site Merchant ID is missing or is not exactly eight digits.';
+        }
+        if (trim($passphrase) === '') {
+            $issues['missing_passphrase'] = 'The site PayFast Passphrase is blank.';
+        }
+        if ($issues !== []) {
+            Log::warning('PayFast reconciliation stopped before API request', $logContext + [
+                'gateway_config_id' => $config->id,
+                'issues' => array_keys($issues),
+            ]);
+            $this->error('Unable to verify: no request was sent to PayFast.');
+            foreach ($issues as $issue) {
+                $this->line('- ' . $issue);
+            }
 
             return self::FAILURE;
         }
@@ -84,10 +108,12 @@ class ReconcilePayfastBooking extends Command
         try {
             $matches = $this->findPayments($merchantId, $passphrase, $from, $to, $attempts->keys()->map(fn ($key) => (string) $key)->all());
         } catch (ConnectionException) {
+            Log::warning('PayFast reconciliation could not connect', $logContext);
             $this->error('Unable to verify: could not connect to PayFast.');
 
             return self::FAILURE;
         } catch (RuntimeException $exception) {
+            Log::warning('PayFast reconciliation did not complete', $logContext);
             $this->error('Unable to verify: ' . $exception->getMessage());
 
             return self::FAILURE;
