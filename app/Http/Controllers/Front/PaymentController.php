@@ -651,11 +651,11 @@ class PaymentController extends Controller
         $config = $context['config'];
         $signature = $payload['signature'] ?? null;
         $signatureValid = null;
-        $merchantValid = true;
-        $amountValid = true;
+        $status = $payload['payment_status'] ?? null;
+        $isBookingCompletion = $event === 'notify' && $status === 'COMPLETE' && $context['booking'];
         $message = null;
 
-        if (! $context['payment_id']) {
+        if (! $context['payment_id'] && ! $isBookingCompletion) {
             $message = 'Invalid payment id';
         } elseif (! $context['record_found']) {
             $message = 'Payment record not found';
@@ -679,8 +679,14 @@ class PaymentController extends Controller
         }
 
         if (! $message && $config && ! empty($config['merchant_id']) && ($payload['merchant_id'] ?? null) !== $config['merchant_id']) {
-            $merchantValid = false;
             $message = 'Invalid merchant';
+        }
+
+        if (! $message && $isBookingCompletion) {
+            if (! empty($config['merchant_id'])) {
+                return $this->confirmPayfastBookingNotification($context['booking'], $context['gateway_id'], $payload);
+            }
+            $message = 'Missing merchant configuration';
         }
 
         if (! $message && ($context['booking'] || $context['voucher'])) {
@@ -690,7 +696,6 @@ class PaymentController extends Controller
             $grossAmount = $this->formatPayfastAmount($payload['amount_gross'] ?? $payload['amount'] ?? null);
 
             if ($grossAmount !== null && $expectedAmount !== $grossAmount) {
-                $amountValid = false;
                 $message = 'Invalid amount';
             }
         }
@@ -710,9 +715,8 @@ class PaymentController extends Controller
             return [false, $message];
         }
 
-        $status = $payload['payment_status'] ?? null;
         $trustReturn = (bool) ($config['trust_return'] ?? false);
-        $allowUpdate = $event === 'notify' || ($event === 'return' && $trustReturn);
+        $allowUpdate = $event === 'notify' || ($event === 'return' && $trustReturn && $context['voucher']);
 
         if (! $allowUpdate) {
             return [true, 'OK'];
@@ -724,34 +728,6 @@ class PaymentController extends Controller
 
         if ($event === 'return' && $signature && $signatureValid !== true) {
             return [true, 'OK'];
-        }
-
-        if (! $merchantValid || ! $amountValid) {
-            return [false, $message ?: 'Invalid payload'];
-        }
-
-        if ($context['booking']) {
-            $meta = [
-                'ip' => $request->ip(),
-                'payfast' => Arr::only($payload, [
-                    'pf_payment_id',
-                    'payment_status',
-                    'amount_gross',
-                    'amount_fee',
-                    'amount_net',
-                    'custom_str1',
-                    'custom_str2',
-                ]),
-                'event' => $event,
-            ];
-
-            if ($context['booking']->status_payment_id != 2) {
-                // Payment is committed before queued documents/email work can run.
-                $this->completeBookingPaymentDbOnly($context['booking'], $context['gateway_id'], $meta);
-            }
-
-            // Dispatch for duplicate callbacks too so a prior fulfilment failure remains recoverable.
-            FulfillBookingPayment::dispatch($context['booking']->id)->afterResponse();
         }
 
         if ($context['voucher']) {
@@ -771,6 +747,116 @@ class PaymentController extends Controller
         }
 
         return [true, 'OK'];
+    }
+
+    private function confirmPayfastBookingNotification(Booking $booking, ?int $gatewayId, array $payload): array
+    {
+        $reason = DB::transaction(function () use ($booking, $gatewayId, $payload) {
+            // Check the current total and deduplicate staff alerts under the same booking lock.
+            $booking = Booking::lockForUpdate()->findOrFail($booking->id);
+            $reason = $this->payfastBookingReviewReason($booking, $gatewayId, $payload);
+            $this->logPayfastEvent('notify', $payload, true, $gatewayId, $booking->team_id, $booking->id, null, $reason);
+
+            if ($reason !== null) {
+                $this->alertStaffForPayfastReview($booking, $reason);
+            } elseif ((int) $booking->status_payment_id !== 2) {
+                $this->completeBookingPaymentDbOnly($booking, $gatewayId, [
+                    'event' => 'notify',
+                    'payfast' => Arr::only($payload, [
+                        'pf_payment_id',
+                        'payment_status',
+                        'amount_gross',
+                        'amount_fee',
+                        'amount_net',
+                        'custom_str1',
+                        'custom_str2',
+                    ]),
+                ]);
+            }
+
+            return $reason;
+        });
+
+        if ($reason !== null) {
+            return [false, $reason];
+        }
+
+        // Keep valid retries recoverable if a prior fulfilment failed.
+        FulfillBookingPayment::dispatch($booking->id)->afterResponse();
+
+        return [true, 'OK'];
+    }
+
+    private function payfastBookingReviewReason(Booking $booking, ?int $gatewayId, array $payload): ?string
+    {
+        $reference = (string) ($payload['m_payment_id'] ?? '');
+        if ($reference === '') {
+            return 'Missing checkout reference';
+        }
+
+        $amount = $this->payfastGrossAmount($payload['amount_gross'] ?? null);
+        $attempts = GatewayLog::where('event', 'submit')
+            ->where('booking_id', $booking->id)
+            ->where('team_id', $booking->team_id)
+            ->where('gateway_id', $gatewayId)
+            ->where('m_payment_id', $reference)
+            ->get(['m_payment_id', 'amount_gross'])
+            ->whereStrict('m_payment_id', $reference);
+
+        if ($attempts->isEmpty()) {
+            return 'Checkout reference does not match a recorded PayFast attempt';
+        }
+
+        $paymentId = $payload['pf_payment_id'] ?? '';
+        if (! (is_int($paymentId) || is_string($paymentId))
+            || ! ctype_digit((string) $paymentId)
+            || strlen((string) $paymentId) > 255 || trim((string) $paymentId, '0') === '') {
+            return 'Missing or invalid PayFast payment ID';
+        }
+
+        // The standard PayFast notification reports amount_gross in ZAR without a currency field.
+        if (array_key_exists('currency', $payload) && $payload['currency'] !== 'ZAR') {
+            return 'Unexpected payment currency';
+        }
+
+        if ($amount === null || $amount === '0.00'
+            || $amount !== $this->formatPayfastAmount($booking->grand_tot_due)
+            || ! $attempts->contains(fn (GatewayLog $attempt) => $this->formatPayfastAmount($attempt->amount_gross) === $amount)) {
+            return 'Payment amount does not match the checkout and booking totals';
+        }
+
+        return null;
+    }
+
+    private function payfastGrossAmount($value): ?string
+    {
+        if (! is_scalar($value) || ! preg_match('/\A[0-9]{1,8}(?:\.[0-9]{1,2})?\z/', (string) $value)) {
+            return null;
+        }
+
+        return $this->formatPayfastAmount($value);
+    }
+
+    private function alertStaffForPayfastReview(Booking $booking, string $reason): void
+    {
+        $prefix = 'PayFast payment needs review:';
+        if (Alert::withTrashed()->where('booking_id', $booking->id)->where('team_id', $booking->team_id)
+            ->where('alert_text', 'like', $prefix . '%')->exists()) {
+            return;
+        }
+
+        $alert = Alert::create([
+            'booking_id' => $booking->id,
+            'team_id' => $booking->team_id,
+            'alert_text' => $prefix . ' ' . $booking->reference . ' - ' . $reason,
+            'alert_link' => route('admin.bookings.add', ['booking' => $booking->id], false),
+            'type_alert_id' => 3,
+        ]);
+
+        User::where('team_id', $booking->team_id)
+            ->whereHas('roles', fn ($query) => $query->whereIn('name', ['Manager', 'Consultant']))
+            ->get()
+            ->each(fn (User $user) => $user->alerts()->syncWithoutDetaching([$alert->id]));
     }
 
     private function resolvePayfastContext(array $payload): array
@@ -844,8 +930,9 @@ class PaymentController extends Controller
             'event' => $event,
             'payment_status' => $payload['payment_status'] ?? null,
             'm_payment_id' => $payload['m_payment_id'] ?? null,
-            'pf_payment_id' => $payload['pf_payment_id'] ?? null,
-            'amount_gross' => $payload['amount_gross'] ?? ($payload['amount'] ?? null),
+            'pf_payment_id' => is_scalar($payload['pf_payment_id'] ?? null)
+                ? substr((string) $payload['pf_payment_id'], 0, 255) : null,
+            'amount_gross' => $this->payfastGrossAmount($payload['amount_gross'] ?? $payload['amount'] ?? null),
             'signature_valid' => $signatureValid,
             'ip_address' => request()->ip(),
             'payload' => PayfastLogSanitizer::sanitize($payload),

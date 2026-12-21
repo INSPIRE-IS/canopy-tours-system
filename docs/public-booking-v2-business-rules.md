@@ -54,6 +54,8 @@ Read this before changing the public booking checkout, holds, public extras, Pay
 - Confirm & pay is session-blocked and recoverable by hold UUID/linked booking. Retrying the same confirmation must return the existing booking rather than create a duplicate.
 - Any validation or persistence failure rolls back customer, booking, invoice, extras, and acceptance records together.
 - A cancelled or incomplete PayFast attempt leaves the provisional booking pending until payment succeeds or the site's configured expiry window marks it expired.
+- A booking's browser return does not mark it paid. A signed `COMPLETE` notification from the configured merchant must include a PayFast payment ID and match a recorded checkout reference for that booking and site. Its ZAR gross amount must match both the checkout attempt and the current booking total. An earlier valid attempt can still match.
+- A signed completion from the configured merchant that fails those checks is logged and creates at most one PayFast review notification per booking for the site's Managers and Consultants. The callback does not change the booking or send the guest an email. Staff should verify the transaction in PayFast before contacting the guest or changing the booking. Invalid signatures and merchant mismatches are logged without staff notifications.
 - Duplicate PayFast notifications must not create duplicate payment, extra-allocation, audit, or late-payment alert records.
 - Booking email/PDF fulfilment runs only after payment commits. Disabled email settings send nothing; delivery failures leave payment intact and remain retryable through the queue or a repeated PayFast callback.
 

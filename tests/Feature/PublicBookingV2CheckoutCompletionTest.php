@@ -6,11 +6,15 @@ use App\Exports\Reports\BookingsReportExport;
 use App\Jobs\FulfillBookingPayment;
 use App\Mail\BookingMail;
 use App\Models\BookingItem;
+use App\Models\Gateway;
+use App\Models\GatewayLog;
 use App\Models\PublicBookingHold;
 use App\Services\EmailDispatchService;
+use App\Services\PayfastService;
 use App\Services\PurchaseAnalyticsService;
 use App\Services\RendererService;
 use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
@@ -20,6 +24,103 @@ use Inertia\Testing\AssertableInertia as Assert;
 
 beforeEach(fn () => CarbonImmutable::setTestNow('2032-04-01 09:00:00'));
 afterEach(fn () => CarbonImmutable::setTestNow());
+
+it('requires a matching PayFast checkout attempt before confirming a booking', function () {
+    Bus::fake([FulfillBookingPayment::class]);
+    Mail::fake();
+    config(['payfast.merchant_id' => '10000100', 'payfast.trust_return' => true]);
+
+    $fixture = createV2CheckoutCompletionFixture();
+    $bookingId = $this->withSession(['public_booking_v2_session_key' => $fixture['holdSessionKey']])
+        ->postJson(route('front.v2.checkout.confirm', [
+            'team' => $fixture['teamId'],
+            'service' => $fixture['serviceId'],
+        ]), v2CheckoutCompletionPayload($fixture))->assertOk()->json('booking_id');
+    $booking = Booking::findOrFail($bookingId);
+
+    DB::table('type_pay_options')->insert(['id' => 2, 'name' => 'Pay Online']);
+    DB::table('type_payments')->insert(['id' => 3, 'name' => 'Credit Card']);
+    DB::table('type_alerts')->insert(['id' => 3, 'name' => 'Booking confirmation', 'slug' => 'booking_confirmation']);
+    $vatLookupId = DB::table('lookups')->insertGetId(['name' => 'VAT', 'slug' => 'vat', 'team_id' => $booking->team_id]);
+    DB::table('lookup_items')->insert([
+        'name' => 'VAT 15%',
+        'slug' => 'vat_rate',
+        'rate' => 15,
+        'multiplier' => 1.15,
+        'effective_from' => '2020-01-01',
+        'is_default' => true,
+        'is_active' => true,
+        'team_id' => $booking->team_id,
+        'lookup_id' => $vatLookupId,
+    ]);
+
+    $gateway = Gateway::firstOrCreate(['name' => 'PayFast']);
+    $reference = "booking-{$bookingId}-20320401110000";
+    $amount = number_format((float) $booking->grand_tot_due, 2, '.', '');
+    foreach ([$reference, "booking-{$bookingId}-20320401110100"] as $attempt) {
+        GatewayLog::create([
+            'event' => 'submit',
+            'gateway_id' => $gateway->id,
+            'team_id' => $booking->team_id,
+            'booking_id' => $bookingId,
+            'm_payment_id' => $attempt,
+            'amount_gross' => $amount,
+        ]);
+    }
+
+    $payload = [
+        'm_payment_id' => $reference,
+        'pf_payment_id' => '123456789',
+        'amount_gross' => $amount,
+        'payment_status' => 'COMPLETE',
+        'merchant_id' => '10000100',
+        'signature' => 'verified-in-test',
+    ];
+    $this->mock(PayfastService::class, function ($mock) {
+        $mock->shouldReceive('verifySignature')->andReturnUsing(
+            fn ($data, $signature) => $signature === 'verified-in-test'
+        );
+    });
+
+    $notify = route('front.payment.payfast.notify');
+    $this->get(route('front.payment.payfast.return', $payload))->assertOk();
+    $this->post($notify, array_replace($payload, ['signature' => 'invalid']))->assertStatus(400);
+    $this->post($notify, array_replace($payload, ['merchant_id' => '10000101']))->assertStatus(400);
+    $this->assertDatabaseCount('alerts', 0);
+
+    $rejections = [
+        ['m_payment_id' => "booking-{$bookingId}-20320401110200"],
+        ['pf_payment_id' => null],
+        ['amount_gross' => null],
+        ['amount_gross' => '1.00'],
+        ['currency' => 'USD'],
+    ];
+    foreach ($rejections as $overrides) {
+        $this->post($notify, array_replace($payload, $overrides))->assertStatus(400);
+    }
+    $this->assertDatabaseCount('alerts', 1);
+    $this->assertDatabaseHas('alerts', [
+        'booking_id' => $bookingId,
+        'team_id' => $booking->team_id,
+        'alert_link' => route('admin.bookings.add', ['booking' => $bookingId], false),
+    ]);
+    $this->assertDatabaseHas('payment_gateway_logs', [
+        'event' => 'notify',
+        'booking_id' => $bookingId,
+        'message' => 'Checkout reference does not match a recorded PayFast attempt',
+    ]);
+    $this->assertDatabaseHas('bookings', ['id' => $bookingId, 'status_payment_id' => 1]);
+    $this->assertDatabaseCount('booking_payments', 0);
+    Bus::assertNothingDispatched();
+    Bus::assertNotDispatchedAfterResponse(FulfillBookingPayment::class);
+    Mail::assertNothingOutgoing();
+
+    $this->post($notify, $payload)->assertOk();
+    $this->post($notify, $payload)->assertOk();
+    $this->assertDatabaseHas('bookings', ['id' => $bookingId, 'status_payment_id' => 2, 'tot_paid' => $amount]);
+    $this->assertDatabaseCount('booking_payments', 1);
+    Bus::assertDispatchedAfterResponse(FulfillBookingPayment::class);
+});
 
 function createV2CheckoutCompletionFixture(): array
 {
