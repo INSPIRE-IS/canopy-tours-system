@@ -67,6 +67,7 @@ const TeamModal = ({ isOpen, onClose, mode, team = null, teams, permissions = {}
         payfast_is_enabled: false,
         payfast_is_sandbox: true,
         payfast_merchant_id: "",
+        payfast_staff_notification_email: "",
         payfast_merchant_key: "",
         payfast_passphrase: "",
 
@@ -114,6 +115,7 @@ const TeamModal = ({ isOpen, onClose, mode, team = null, teams, permissions = {}
                 payfast_is_enabled: payfast?.is_enabled ?? false,
                 payfast_is_sandbox: payfast?.is_sandbox ?? true,
                 payfast_merchant_id: payfast?.merchant_id ?? "",
+                payfast_staff_notification_email: payfast?.staff_notification_email ?? "",
                 payfast_merchant_key: "",
                 payfast_passphrase: "",
             });
@@ -222,6 +224,9 @@ const TeamModal = ({ isOpen, onClose, mode, team = null, teams, permissions = {}
             formData.append('payfast_is_enabled', data.payfast_is_enabled ? 1 : 0);
             formData.append('payfast_is_sandbox', data.payfast_is_sandbox ? 1 : 0);
             formData.append('payfast_merchant_id', data.payfast_merchant_id);
+            if (mode === "edit") {
+                formData.append('payfast_staff_notification_email', data.payfast_staff_notification_email);
+            }
 
             const merchantKeyConfigured = !!payfast?.merchant_key_configured;
             if (replacePayfastMerchantKey || (!merchantKeyConfigured && data.payfast_merchant_key)) {
@@ -248,7 +253,9 @@ const TeamModal = ({ isOpen, onClose, mode, team = null, teams, permissions = {}
         }
 
         for (let pair of formData.entries()) {
-            console.log(pair[0] + ':', pair[1]);
+            if (pair[0] !== 'payfast_staff_notification_email') {
+                console.log(pair[0] + ':', pair[1]);
+            }
         }
         console.log('mode', mode);
 
@@ -681,6 +688,23 @@ const TeamModal = ({ isOpen, onClose, mode, team = null, teams, permissions = {}
                                 <p className="text-xs text-gray-500 mb-4">
                                     Current config: {payfast?.scope === 'team' ? 'Team-specific' : 'Default'} ({payfast?.is_sandbox ? 'Sandbox' : 'Live'})
                                 </p>
+                            )}
+
+                            {mode !== "create" && (
+                                <div className="mb-4">
+                                    <InputText
+                                        title="Staff payment notification email (optional)"
+                                        field="payfast_staff_notification_email"
+                                        value={data.payfast_staff_notification_email}
+                                        mode={mode}
+                                        handleChange={handleChange}
+                                        errors={errors}
+                                        type="email"
+                                    />
+                                    <p className="text-xs text-gray-500">
+                                        Receives confirmed booking payments and payment review alerts. Leave blank to keep in-app alerts only.
+                                    </p>
+                                </div>
                             )}
 
                             <div className="flex flex-row w-full items-center gap-8 justify-start mb-2">

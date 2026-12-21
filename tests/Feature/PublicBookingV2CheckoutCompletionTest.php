@@ -4,9 +4,11 @@ use App\Models\Booking;
 use App\Http\Controllers\Front\PaymentController;
 use App\Exports\Reports\BookingsReportExport;
 use App\Jobs\FulfillBookingPayment;
+use App\Jobs\SendPayfastStaffNotification;
 use App\Mail\BookingMail;
 use App\Models\BookingItem;
 use App\Models\Gateway;
+use App\Models\GatewayConfig;
 use App\Models\GatewayLog;
 use App\Models\PublicBookingHold;
 use App\Services\EmailDispatchService;
@@ -26,7 +28,7 @@ beforeEach(fn () => CarbonImmutable::setTestNow('2032-04-01 09:00:00'));
 afterEach(fn () => CarbonImmutable::setTestNow());
 
 it('requires a matching PayFast checkout attempt before confirming a booking', function () {
-    Bus::fake([FulfillBookingPayment::class]);
+    Bus::fake([FulfillBookingPayment::class, SendPayfastStaffNotification::class]);
     Mail::fake();
     config(['payfast.merchant_id' => '10000100', 'payfast.trust_return' => true]);
 
@@ -113,13 +115,53 @@ it('requires a matching PayFast checkout attempt before confirming a booking', f
     $this->assertDatabaseCount('booking_payments', 0);
     Bus::assertNothingDispatched();
     Bus::assertNotDispatchedAfterResponse(FulfillBookingPayment::class);
+    Bus::assertNotDispatchedAfterResponse(SendPayfastStaffNotification::class);
     Mail::assertNothingOutgoing();
+
+    GatewayConfig::create([
+        'gateway_id' => $gateway->id,
+        'team_id' => $booking->team_id,
+        'is_enabled' => true,
+        'is_sandbox' => true,
+        'config' => [
+            'merchant_id' => '10000100',
+            'staff_notification_email' => 'site-staff@example.test',
+        ],
+    ]);
+    $this->post($notify, array_replace($payload, [
+        'signature' => 'invalid', 'm_payment_id' => "booking-{$bookingId}-20320401110200",
+    ]))->assertStatus(400);
+    Bus::assertNotDispatchedAfterResponse(SendPayfastStaffNotification::class);
+    $this->post($notify, array_replace($payload, ['signature' => 'invalid']))->assertStatus(400);
+    $this->post($notify, array_replace($payload, ['pf_payment_id' => null]))->assertStatus(400);
+
+    Mail::shouldReceive('raw')->once()->withArgs(fn ($body) => str_contains($body, 'could not be verified')
+        && str_contains($body, 'spaces reserved') && str_contains($body, 'Check PayFast'));
+    foreach (Bus::dispatchedAfterResponse(SendPayfastStaffNotification::class) as $job) {
+        $job->handle();
+    }
+    $this->assertDatabaseHas('emails', [
+        'receiver' => 'site-staff@example.test',
+        'team_id' => $booking->team_id,
+        'subject' => "PayFast review needed - {$booking->reference}",
+        'sent' => true,
+    ]);
 
     $this->post($notify, $payload)->assertOk();
     $this->post($notify, $payload)->assertOk();
     $this->assertDatabaseHas('bookings', ['id' => $bookingId, 'status_payment_id' => 2, 'tot_paid' => $amount]);
     $this->assertDatabaseCount('booking_payments', 1);
     Bus::assertDispatchedAfterResponse(FulfillBookingPayment::class);
+    Bus::assertDispatchedAfterResponseTimes(SendPayfastStaffNotification::class, 3);
+    Mail::shouldReceive('raw')->once()->withArgs(fn ($body) => str_contains($body, 'marked paid')
+        && str_contains($body, '123456789'));
+    Bus::dispatchedAfterResponse(SendPayfastStaffNotification::class)->last()->handle();
+    $this->assertDatabaseHas('emails', [
+        'receiver' => 'site-staff@example.test',
+        'team_id' => $booking->team_id,
+        'subject' => "PayFast payment confirmed - {$booking->reference}",
+        'sent' => true,
+    ]);
 });
 
 function createV2CheckoutCompletionFixture(): array

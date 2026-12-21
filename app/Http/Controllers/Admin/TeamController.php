@@ -112,6 +112,7 @@ class TeamController extends Controller
                     'is_enabled' => $isEnabled,
                     'is_sandbox' => $isSandbox,
                     'merchant_id' => $resolvedConfig['merchant_id'] ?? '',
+                    'staff_notification_email' => $isAdmin ? ($teamConfigRow?->config['staff_notification_email'] ?? null) : null,
                     // Secrets: only expose to Admin users.
                     'merchant_key' => $isAdmin ? ($resolvedConfig['merchant_key'] ?? '') : null,
                     'passphrase' => $isAdmin ? ($resolvedConfig['passphrase'] ?? '') : null,
@@ -338,6 +339,13 @@ class TeamController extends Controller
         }
 
         $config = is_array($teamConfig->config) ? $teamConfig->config : [];
+
+        if ($request->exists('payfast_staff_notification_email')) {
+            $validated = $request->validate(['payfast_staff_notification_email' => ['nullable', 'email:rfc', 'max:254']]);
+            $config['staff_notification_email'] = $validated['payfast_staff_notification_email'] ?? null;
+        } elseif (! $teamConfig->exists) {
+            unset($config['staff_notification_email']);
+        }
 
         if ($request->exists('payfast_merchant_id')) {
             $config['merchant_id'] = trim((string) $request->input('payfast_merchant_id'));

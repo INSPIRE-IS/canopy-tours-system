@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Front;
 use App\Http\Controllers\Controller;
 use App\Jobs\FulfillGiftVoucherPayment;
 use App\Jobs\FulfillBookingPayment;
+use App\Jobs\SendPayfastStaffNotification;
 use App\Mail\BookingMail;
 use App\Mail\MessageGuestMail;
 use App\Models\Alert;
@@ -574,6 +575,7 @@ class PaymentController extends Controller
         $config = config('payfast');
         $enabled = !empty($config['merchant_id']) && !empty($config['merchant_key']);
         $source = 'env';
+        $staffEmailConfigured = false;
 
         $gateway = Gateway::where('name', 'PayFast')->first();
         if ($gateway) {
@@ -592,6 +594,8 @@ class PaymentController extends Controller
 
             if ($gatewayConfig) {
                 $gatewayData = is_array($gatewayConfig->config) ? $gatewayConfig->config : [];
+                $staffEmailConfigured = $gatewayConfig->team_id !== null
+                    && filled($gatewayData['staff_notification_email'] ?? null);
                 $config = array_merge($config, $gatewayData);
                 // Once a DB gateway row exists, it owns passphrase state.
                 // Blank means "this PayFast account has no passphrase" and must
@@ -611,6 +615,7 @@ class PaymentController extends Controller
         $config['enabled'] = $enabled && !empty($config['merchant_id']) && !empty($config['merchant_key']);
         $config['endpoint_url'] = $config['is_sandbox'] ? $config['sandbox_url'] : $config['live_url'];
         $config['source'] = $source;
+        $config['staff_email_configured'] = $staffEmailConfigured;
 
         return $config;
     }
@@ -684,7 +689,9 @@ class PaymentController extends Controller
 
         if (! $message && $isBookingCompletion) {
             if (! empty($config['merchant_id'])) {
-                return $this->confirmPayfastBookingNotification($context['booking'], $context['gateway_id'], $payload);
+                return $this->confirmPayfastBookingNotification(
+                    $context['booking'], $context['gateway_id'], $payload, $config['staff_email_configured']
+                );
             }
             $message = 'Missing merchant configuration';
         }
@@ -712,6 +719,11 @@ class PaymentController extends Controller
         );
 
         if ($message) {
+            if ($isBookingCompletion && $config['staff_email_configured']
+                && $this->payfastBookingAttempts($context['booking'], $context['gateway_id'], $payload['m_payment_id'] ?? null)->isNotEmpty()) {
+                $this->notifyPayfastStaff($context['booking'], $context['gateway_id'], 'The payment notification could not be verified.');
+            }
+
             return [false, $message];
         }
 
@@ -749,17 +761,18 @@ class PaymentController extends Controller
         return [true, 'OK'];
     }
 
-    private function confirmPayfastBookingNotification(Booking $booking, ?int $gatewayId, array $payload): array
+    private function confirmPayfastBookingNotification(Booking $booking, ?int $gatewayId, array $payload, bool $staffEmailConfigured): array
     {
-        $reason = DB::transaction(function () use ($booking, $gatewayId, $payload) {
+        [$reason, $newlyPaid] = DB::transaction(function () use ($booking, $gatewayId, $payload) {
             // Check the current total and deduplicate staff alerts under the same booking lock.
             $booking = Booking::lockForUpdate()->findOrFail($booking->id);
             $reason = $this->payfastBookingReviewReason($booking, $gatewayId, $payload);
             $this->logPayfastEvent('notify', $payload, true, $gatewayId, $booking->team_id, $booking->id, null, $reason);
 
+            $newlyPaid = $reason === null && (int) $booking->status_payment_id !== 2;
             if ($reason !== null) {
                 $this->alertStaffForPayfastReview($booking, $reason);
-            } elseif ((int) $booking->status_payment_id !== 2) {
+            } elseif ($newlyPaid) {
                 $this->completeBookingPaymentDbOnly($booking, $gatewayId, [
                     'event' => 'notify',
                     'payfast' => Arr::only($payload, [
@@ -774,8 +787,12 @@ class PaymentController extends Controller
                 ]);
             }
 
-            return $reason;
+            return [$reason, $newlyPaid];
         });
+
+        if ($staffEmailConfigured && ($reason !== null || $newlyPaid)) {
+            $this->notifyPayfastStaff($booking, $gatewayId, $reason);
+        }
 
         if ($reason !== null) {
             return [false, $reason];
@@ -787,6 +804,16 @@ class PaymentController extends Controller
         return [true, 'OK'];
     }
 
+    private function notifyPayfastStaff(Booking $booking, ?int $gatewayId, ?string $reviewReason): void
+    {
+        if ($gatewayId === null || ($reviewReason !== null
+            && ((int) $booking->status_payment_id !== 1 || $booking->payment_window_expired_at !== null))) {
+            return;
+        }
+
+        SendPayfastStaffNotification::dispatch($booking->id, $gatewayId, $reviewReason)->afterResponse();
+    }
+
     private function payfastBookingReviewReason(Booking $booking, ?int $gatewayId, array $payload): ?string
     {
         $reference = (string) ($payload['m_payment_id'] ?? '');
@@ -795,13 +822,7 @@ class PaymentController extends Controller
         }
 
         $amount = $this->payfastGrossAmount($payload['amount_gross'] ?? null);
-        $attempts = GatewayLog::where('event', 'submit')
-            ->where('booking_id', $booking->id)
-            ->where('team_id', $booking->team_id)
-            ->where('gateway_id', $gatewayId)
-            ->where('m_payment_id', $reference)
-            ->get(['m_payment_id', 'amount_gross'])
-            ->whereStrict('m_payment_id', $reference);
+        $attempts = $this->payfastBookingAttempts($booking, $gatewayId, $reference);
 
         if ($attempts->isEmpty()) {
             return 'Checkout reference does not match a recorded PayFast attempt';
@@ -826,6 +847,21 @@ class PaymentController extends Controller
         }
 
         return null;
+    }
+
+    private function payfastBookingAttempts(Booking $booking, ?int $gatewayId, $reference): \Illuminate\Support\Collection
+    {
+        if (! is_string($reference) || $reference === '') {
+            return collect();
+        }
+
+        return GatewayLog::where('event', 'submit')
+            ->where('booking_id', $booking->id)
+            ->where('team_id', $booking->team_id)
+            ->where('gateway_id', $gatewayId)
+            ->where('m_payment_id', $reference)
+            ->get(['m_payment_id', 'amount_gross'])
+            ->whereStrict('m_payment_id', $reference);
     }
 
     private function payfastGrossAmount($value): ?string
