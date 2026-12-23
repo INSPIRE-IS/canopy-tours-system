@@ -19,7 +19,7 @@ class BackfillAttendance extends Command
         {--apply : Persist the reviewed changes; otherwise this is a dry run}';
 
     // php artisan attendance:backfill-arrived --team=3 --from=2026-11-22 --to=2026-11-24
-
+    // php artisan payfast:reconcile --team=3 --reference=REF-JZBYVJ --from=2026-12-17 --to=2026-12-18
     protected $description = 'Review or apply a historical arrived-attendance backfill for completed check-ins.';
 
     public function handle(AttendanceReconciliationService $attendance): int
