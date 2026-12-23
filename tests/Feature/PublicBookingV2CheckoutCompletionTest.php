@@ -207,21 +207,29 @@ it('requires a matching PayFast checkout attempt before confirming a booking', f
     $runVerification(1);
     $this->post($notify, $payload)->assertOk();
     Http::assertSentCount(5);
+    $this->assertDatabaseCount('payfast_verification_attempts', 5);
     foreach ([
-        [1, 'http_error', 503],
-        [2, 'unexpected_response', 200],
-        [3, 'http_error', 503],
-        [1, 'payfast_valid', 200],
-    ] as [$attempt, $reason, $status]) {
-        Log::shouldHaveReceived('info')->with('PayFast verification attempt', Mockery::on(
-            fn (array $context) => $context['attempt'] === $attempt
-                && $context['reason'] === $reason
-                && $context['http_status'] === $status
-                && $context['checkout_reference'] === $reference
-                && $context['duration_ms'] >= 0
-                && ! array_intersect(['payload', 'response', 'signature', 'passphrase', 'email_address'], array_keys($context))
-        ))->once();
+        [1, 'rejected', 'payfast_invalid', 200],
+        [1, 'unavailable', 'http_error', 503],
+        [2, 'unavailable', 'unexpected_response', 200],
+        [3, 'unavailable', 'http_error', 503],
+        [1, 'confirmed', 'payfast_valid', 200],
+    ] as [$attempt, $outcome, $reason, $status]) {
+        $this->assertDatabaseHas('payfast_verification_attempts', [
+            'team_id' => $booking->team_id,
+            'booking_id' => $bookingId,
+            'gateway_id' => $gateway->id,
+            'checkout_reference' => $reference,
+            'payfast_payment_id' => $payload['pf_payment_id'],
+            'sandbox' => true,
+            'attempt' => $attempt,
+            'max_attempts' => 3,
+            'outcome' => $outcome,
+            'reason' => $reason,
+            'http_status' => $status,
+        ]);
     }
+    Log::shouldNotHaveReceived('info', ['PayFast verification attempt', Mockery::any()]);
     $this->assertDatabaseHas('bookings', ['id' => $bookingId, 'status_payment_id' => 2, 'tot_paid' => $amount]);
     $this->assertDatabaseCount('booking_payments', 1);
     expect(Bus::dispatched(FulfillBookingPayment::class))->toHaveCount(1);
@@ -236,6 +244,12 @@ it('requires a matching PayFast checkout attempt before confirming a booking', f
         'subject' => "PayFast payment confirmed - {$booking->reference}",
         'sent' => true,
     ]);
+
+    DB::table('payfast_verification_attempts')->where('booking_id', $bookingId)->delete();
+    $this->assertDatabaseHas('payment_gateway_logs', [
+        'booking_id' => $bookingId, 'event' => 'verify', 'message' => null,
+    ]);
+    $this->assertDatabaseCount('booking_payments', 1);
 });
 
 function createV2CheckoutCompletionFixture(): array

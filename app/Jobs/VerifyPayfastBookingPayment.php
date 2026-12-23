@@ -9,8 +9,10 @@ use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldBeEncrypted;
 use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 class VerifyPayfastBookingPayment implements ShouldQueue, ShouldBeUnique, ShouldBeEncrypted
@@ -46,7 +48,7 @@ class VerifyPayfastBookingPayment implements ShouldQueue, ShouldBeUnique, Should
         $attempt = $this->attempts();
         $startedAt = hrtime(true);
         $verification = $validator->confirm($this->payload, $this->sandbox);
-        Log::info('PayFast verification attempt', [
+        $this->recordDiagnostics([
             'team_id' => $booking->team_id,
             'booking_id' => $booking->id,
             'gateway_id' => $this->gatewayId,
@@ -59,6 +61,7 @@ class VerifyPayfastBookingPayment implements ShouldQueue, ShouldBeUnique, Should
             'reason' => $verification['reason'],
             'http_status' => $verification['http_status'],
             'duration_ms' => (int) ((hrtime(true) - $startedAt) / 1_000_000),
+            'created_at' => now(),
         ]);
 
         $retry = $payments->recordQueuedPayfastVerification(
@@ -68,6 +71,18 @@ class VerifyPayfastBookingPayment implements ShouldQueue, ShouldBeUnique, Should
 
         if ($retry) {
             $this->release($this->backoff);
+        }
+    }
+
+    private function recordDiagnostics(array $diagnostics): void
+    {
+        try {
+            DB::table('payfast_verification_attempts')->insert($diagnostics);
+        } catch (QueryException) {
+            // Diagnostics storage must not interrupt payment verification or retries.
+            Log::warning('Could not store PayFast verification diagnostics', [
+                'booking_id' => $this->bookingId,
+            ]);
         }
     }
 }
