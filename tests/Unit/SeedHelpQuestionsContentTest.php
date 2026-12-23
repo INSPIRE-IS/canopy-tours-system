@@ -32,6 +32,16 @@ test('public booking help documents the two stage expiry lifecycle', function ()
         ->and($article['business_rules'])->toContain('does not create a customer, booking, invoice, or payment record');
 });
 
+test('PayFast help explains unconfirmed payments and keeps verification SQL in admin help', function () {
+    $staff = seededHelpQuestion('Why is a PayFast booking payment still unconfirmed?');
+    $admin = seededHelpQuestion('How do I troubleshoot PayFast booking verification?');
+
+    expect($staff['category'])->toBe('Bookings - Payments')
+        ->and($staff['business_rules'])->toContain('no verification job is started', 'five minutes')
+        ->and($admin['category'])->toBe('System / Settings')
+        ->and($admin['examples'])->toContain('FROM payfast_verification_attempts', 'WHERE team_id = 3');
+});
+
 test('help articles distinguish current public features from legacy or external features', function () {
     $allText = collect(seededHelpQuestions())
         ->map(fn (array $item) => implode(' ', array_filter($item, 'is_string')))
