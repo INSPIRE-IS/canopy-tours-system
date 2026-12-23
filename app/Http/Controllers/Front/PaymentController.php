@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Jobs\FulfillGiftVoucherPayment;
 use App\Jobs\FulfillBookingPayment;
 use App\Jobs\SendPayfastStaffNotification;
+use App\Jobs\VerifyPayfastBookingPayment;
 use App\Mail\BookingMail;
 use App\Mail\MessageGuestMail;
 use App\Models\Alert;
@@ -697,7 +698,7 @@ class PaymentController extends Controller
         if (! $message && $isBookingCompletion) {
             if (! empty($config['merchant_id'])) {
                 return $this->confirmPayfastBookingNotification(
-                    $context['booking'], $context['gateway_id'], $payload, $config['staff_email_configured']
+                    $context['booking'], $context['gateway_id'], $payload, $config['staff_email_configured'], (bool) $config['is_sandbox']
                 );
             }
             $message = 'Missing merchant configuration';
@@ -768,57 +769,113 @@ class PaymentController extends Controller
         return [true, 'OK'];
     }
 
-    private function confirmPayfastBookingNotification(Booking $booking, ?int $gatewayId, array $payload, bool $staffEmailConfigured): array
+    private function confirmPayfastBookingNotification(Booking $booking, ?int $gatewayId, array $payload, bool $staffEmailConfigured, bool $sandbox): array
     {
-        [$reason, $newlyPaid] = DB::transaction(function () use ($booking, $gatewayId, $payload) {
-            // Check the current total and deduplicate staff alerts under the same booking lock.
-            $booking = Booking::lockForUpdate()->findOrFail($booking->id);
-            $reason = $this->payfastBookingReviewReason($booking, $gatewayId, $payload);
-            $this->logPayfastEvent('notify', $payload, true, $gatewayId, $booking->team_id, $booking->id, null, $reason);
-
-            $newlyPaid = $reason === null && (int) $booking->status_payment_id !== 2;
-            if ($reason !== null) {
+        $reason = $this->payfastBookingReviewReason($booking, $gatewayId, $payload);
+        if ($reason !== null) {
+            DB::transaction(function () use ($booking, $gatewayId, $payload, $reason) {
+                $booking = Booking::lockForUpdate()->findOrFail($booking->id);
+                $this->logPayfastEvent('notify', $payload, true, $gatewayId, $booking->team_id, $booking->id, null, $reason);
                 $this->alertStaffForPayfastReview($booking, $reason);
-            } elseif ($newlyPaid) {
-                $this->completeBookingPaymentDbOnly($booking, $gatewayId, [
-                    'event' => 'notify',
-                    'payfast' => Arr::only($payload, [
-                        'pf_payment_id',
-                        'payment_status',
-                        'amount_gross',
-                        'amount_fee',
-                        'amount_net',
-                        'custom_str1',
-                        'custom_str2',
-                    ]),
-                ]);
+            });
+            if ($staffEmailConfigured) {
+                $this->notifyPayfastStaff($booking, $gatewayId, $reason);
             }
 
-            return [$reason, $newlyPaid];
-        });
-
-        if ($staffEmailConfigured && ($reason !== null || $newlyPaid)) {
-            $this->notifyPayfastStaff($booking, $gatewayId, $reason);
-        }
-
-        if ($reason !== null) {
             return [false, $reason];
         }
 
-        // Keep valid retries recoverable if a prior fulfilment failed.
-        FulfillBookingPayment::dispatch($booking->id)->afterResponse();
+        if ((int) $booking->status_payment_id === 2) {
+            $this->logPayfastEvent('notify', $payload, true, $gatewayId, $booking->team_id, $booking->id, null);
+            FulfillBookingPayment::dispatch($booking->id)->afterResponse();
+
+            return [true, 'OK'];
+        }
+
+        $this->logPayfastEvent('notify', $payload, true, $gatewayId, $booking->team_id, $booking->id, null, 'Queued for PayFast verification');
+        VerifyPayfastBookingPayment::dispatch($booking->id, $gatewayId, $payload, $sandbox, request()->ip());
 
         return [true, 'OK'];
     }
 
-    private function notifyPayfastStaff(Booking $booking, ?int $gatewayId, ?string $reviewReason): void
+    public function recordQueuedPayfastVerification(
+        Booking $booking,
+        ?int $gatewayId,
+        array $payload,
+        bool $sandbox,
+        ?string $sourceIp,
+        string $verification,
+        bool $lastAttempt
+    ): bool {
+        $config = $this->resolvePayfastConfig($booking->team_id);
+        [$reason, $retry, $paid, $expiredReview] = DB::transaction(function () use (
+            $booking, $gatewayId, $payload, $sandbox, $sourceIp, $verification, $lastAttempt, $config
+        ) {
+            $booking = Booking::lockForUpdate()->find($booking->id);
+            if (! $booking || (int) $booking->status_payment_id === 2) {
+                return [null, false, false, false];
+            }
+
+            $reason = $this->payfastBookingReviewReason($booking, $gatewayId, $payload);
+            if ($reason === null && (($config['merchant_id'] ?? null) !== ($payload['merchant_id'] ?? null)
+                || (bool) $config['is_sandbox'] !== $sandbox)) {
+                $reason = 'The site PayFast configuration changed after checkout';
+            }
+
+            $retry = $reason === null && $verification === 'unavailable' && ! $lastAttempt;
+            if ($reason === null && $verification !== 'confirmed') {
+                $reason = $verification === 'rejected'
+                    ? 'PayFast did not confirm the payment notification'
+                    : ($lastAttempt ? 'PayFast could not be reached or did not confirm after three attempts'
+                        : 'PayFast notification validation unavailable; retry scheduled');
+            }
+
+            $this->logPayfastEvent('verify', $payload, true, $gatewayId, $booking->team_id, $booking->id, null, $reason, $sourceIp);
+            if ($retry) {
+                return [$reason, true, false, false];
+            }
+
+            if ($reason !== null) {
+                $this->alertStaffForPayfastReview($booking, $reason);
+
+                return [$reason, false, false, true];
+            }
+
+            $this->completeBookingPaymentDbOnly($booking, $gatewayId, [
+                'event' => 'notify',
+                'ip' => $sourceIp,
+                'payfast' => Arr::only($payload, [
+                    'pf_payment_id', 'payment_status', 'amount_gross', 'amount_fee', 'amount_net',
+                    'custom_str1', 'custom_str2',
+                ]),
+            ]);
+
+            return [null, false, true, false];
+        });
+
+        if ($retry) {
+            return true;
+        }
+
+        if ($config['staff_email_configured'] && $gatewayId !== null && ($paid || $reason !== null)) {
+            SendPayfastStaffNotification::dispatch($booking->id, $gatewayId, $reason, $expiredReview)->onConnection('database');
+        }
+
+        if ($paid) {
+            FulfillBookingPayment::dispatch($booking->id)->onConnection('database');
+        }
+
+        return false;
+    }
+
+    private function notifyPayfastStaff(Booking $booking, ?int $gatewayId, ?string $reviewReason, bool $includeExpired = false): void
     {
         if ($gatewayId === null || ($reviewReason !== null
-            && ((int) $booking->status_payment_id !== 1 || $booking->payment_window_expired_at !== null))) {
+            && ((int) $booking->status_payment_id !== 1 || (! $includeExpired && $booking->payment_window_expired_at !== null)))) {
             return;
         }
 
-        SendPayfastStaffNotification::dispatch($booking->id, $gatewayId, $reviewReason)->afterResponse();
+        SendPayfastStaffNotification::dispatch($booking->id, $gatewayId, $reviewReason, $includeExpired)->afterResponse();
     }
 
     private function payfastBookingReviewReason(Booking $booking, ?int $gatewayId, array $payload): ?string
@@ -967,7 +1024,8 @@ class PaymentController extends Controller
         ?int $teamId,
         ?int $bookingId,
         ?int $voucherId,
-        ?string $message = null
+        ?string $message = null,
+        ?string $sourceIp = null
     ): void {
         GatewayLog::create([
             'event' => $event,
@@ -977,7 +1035,7 @@ class PaymentController extends Controller
                 ? substr((string) $payload['pf_payment_id'], 0, 255) : null,
             'amount_gross' => $this->payfastGrossAmount($payload['amount_gross'] ?? $payload['amount'] ?? null),
             'signature_valid' => $signatureValid,
-            'ip_address' => request()->ip(),
+            'ip_address' => $sourceIp ?? request()->ip(),
             'payload' => PayfastLogSanitizer::sanitize($payload),
             'message' => $message,
             'gateway_id' => $gatewayId,

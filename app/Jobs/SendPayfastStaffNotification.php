@@ -21,6 +21,7 @@ class SendPayfastStaffNotification implements ShouldQueue
         private readonly int $bookingId,
         private readonly int $gatewayId,
         private readonly ?string $reviewReason,
+        private readonly bool $includeExpired = false,
     ) {
     }
 
@@ -33,7 +34,7 @@ class SendPayfastStaffNotification implements ShouldQueue
             Cache::lock("payfast-staff-mail:{$this->bookingId}:{$kind}", 120)->get(function () use ($review) {
                 $booking = Booking::with('booking_items.booking_inventory.inventory_time_slot')->find($this->bookingId);
                 if (! $booking || ($review
-                    ? ((int) $booking->status_payment_id !== 1 || $booking->payment_window_expired_at !== null)
+                    ? ((int) $booking->status_payment_id !== 1 || (! $this->includeExpired && $booking->payment_window_expired_at !== null))
                     : (int) $booking->status_payment_id !== 2)) {
                     return;
                 }
@@ -67,17 +68,23 @@ class SendPayfastStaffNotification implements ShouldQueue
                         return $date && ($date > $now->toDateString()
                             || ($date === $now->toDateString() && (! $time || $time > $now->format('H:i:s'))));
                     });
-                    if ($slots->isEmpty()) {
+                    if ($slots->isEmpty() && ! $this->includeExpired) {
                         return;
                     }
 
                     $lines[] = $this->reviewReason . ' The system did not confirm this payment.';
-                    foreach ($slots as $slot) {
-                        $time = $slot->inventory_time_slot?->start_time;
-                        $lines[] = trim($slot->getRawOriginal('date') . ' ' . substr($time ?? '', 0, 5))
-                            . " - {$slot->pax} spaces reserved";
+                    if ($booking->payment_window_expired_at !== null) {
+                        $lines[] = 'The booking payment window has already expired.';
+                    } else {
+                        foreach ($slots as $slot) {
+                            $time = $slot->inventory_time_slot?->start_time;
+                            $lines[] = trim($slot->getRawOriginal('date') . ' ' . substr($time ?? '', 0, 5))
+                                . " - {$slot->pax} spaces reserved";
+                        }
                     }
-                    $lines[] = 'Check PayFast before contacting the guest or releasing the slot. If you confirm no payment was received, you can cancel the booking in admin to free the spaces.';
+                    $lines[] = $this->includeExpired && ($slots->isEmpty() || $booking->payment_window_expired_at !== null)
+                        ? 'Check the transaction in PayFast before contacting the guest or changing the booking.'
+                        : 'Check PayFast before contacting the guest or releasing the slot. If you confirm no payment was received, you can cancel the booking in admin to free the spaces.';
                     $lines[] = 'This alert does not mean the guest did anything wrong.';
                 } else {
                     $payment = $booking->booking_payments()->where('gateway_id', $this->gatewayId)->first();
