@@ -12,7 +12,11 @@ test('help seeder persists current baseline articles idempotently', function () 
 
     expect(HelpAnswer::where('help_question_id', $expiryQuestion->id)->value('answer'))
         ->toContain('15 minutes')
-        ->toContain('3 hours');
+        ->toContain('configured per site in hours');
+
+    $verificationQuestion = HelpQuestion::where('question', 'How do I troubleshoot PayFast booking verification?')->firstOrFail();
+    expect(HelpAnswer::where('help_question_id', $verificationQuestion->id)->value('answer'))
+        ->toContain('FROM payfast_verification_attempts', 'WHERE team_id = 3');
 
     $this->artisan('seed:help-questions', ['--with-samples' => true])
         ->assertSuccessful();

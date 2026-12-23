@@ -90,3 +90,32 @@ Read this before changing the public booking checkout, holds, public extras, Pay
 5. Check `booking_payments`, `booking_extra_payment_allocations`, `audit_logs`, and late-payment alerts.
 6. Reproduce with the focused V2 checkout, expiry, payment, report-preview, and frontend-state tests before changing rules.
 
+### Validate a staging PayFast booking
+
+After applying the diagnostics migration and restarting the staging database worker, complete a new sandbox booking. Replace the example site ID and booking reference in this read-only query:
+
+```sql
+SELECT g.id, g.created_at, b.reference, g.event,
+       g.m_payment_id AS checkout_reference, g.pf_payment_id,
+       g.amount_gross, g.signature_valid, g.message,
+       b.status_payment_id AS current_booking_payment_status
+FROM payment_gateway_logs g
+JOIN bookings b ON b.id = g.booking_id AND b.team_id = g.team_id
+JOIN gateways gw ON gw.id = g.gateway_id AND gw.name = 'PayFast'
+WHERE g.team_id = 3 AND b.reference = 'REF-REPLACE-ME'
+  AND g.event IN ('submit', 'notify', 'verify')
+ORDER BY g.id;
+```
+
+Use the checkout reference from the matching submit/notify rows to see worker attempts:
+
+```sql
+SELECT created_at, checkout_reference, payfast_payment_id, sandbox,
+       attempt, max_attempts, outcome, reason, http_status, duration_ms
+FROM payfast_verification_attempts
+WHERE team_id = 3 AND checkout_reference = 'YOUR-CHECKOUT-REFERENCE'
+ORDER BY id;
+```
+
+Expect `submit` -> `notify` (queued) -> `verify` (no error), a diagnostics row with `sandbox = 1`, `outcome = confirmed`, `reason = payfast_valid` and HTTP 200, and a current booking payment status of 2. A normal successful sandbox payment does not exercise delayed retries. These queries do not read guest contact details or update any records.
+
