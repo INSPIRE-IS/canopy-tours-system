@@ -5,6 +5,7 @@ use App\Http\Controllers\Front\PaymentController;
 use App\Exports\Reports\BookingsReportExport;
 use App\Jobs\FulfillBookingPayment;
 use App\Jobs\SendPayfastStaffNotification;
+use App\Jobs\VerifyPayfastBookingPayment;
 use App\Mail\BookingMail;
 use App\Models\BookingItem;
 use App\Models\Gateway;
@@ -12,12 +13,17 @@ use App\Models\GatewayConfig;
 use App\Models\GatewayLog;
 use App\Models\PublicBookingHold;
 use App\Services\EmailDispatchService;
+use App\Services\PayfastNotificationValidator;
 use App\Services\PayfastService;
 use App\Services\PurchaseAnalyticsService;
 use App\Services\RendererService;
 use Carbon\CarbonImmutable;
+use Illuminate\Bus\UniqueLock;
+use Illuminate\Contracts\Queue\Job as QueueJob;
 use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
@@ -28,8 +34,16 @@ beforeEach(fn () => CarbonImmutable::setTestNow('2032-04-01 09:00:00'));
 afterEach(fn () => CarbonImmutable::setTestNow());
 
 it('requires a matching PayFast checkout attempt before confirming a booking', function () {
-    Bus::fake([FulfillBookingPayment::class, SendPayfastStaffNotification::class]);
+    Bus::fake([FulfillBookingPayment::class, SendPayfastStaffNotification::class, VerifyPayfastBookingPayment::class]);
     Mail::fake();
+    Log::spy();
+    Http::preventStrayRequests();
+    Http::fakeSequence('https://sandbox.payfast.co.za/eng/query/validate')
+        ->push('INVALID')
+        ->push('', 503)
+        ->push('unrecognised')
+        ->push('', 503)
+        ->push('VALID');
     config(['payfast.merchant_id' => '10000100', 'payfast.trust_return' => true]);
 
     $fixture = createV2CheckoutCompletionFixture();
@@ -147,21 +161,95 @@ it('requires a matching PayFast checkout attempt before confirming a booking', f
         'sent' => true,
     ]);
 
+    Http::assertNothingSent();
     $this->post($notify, $payload)->assertOk();
     $this->post($notify, $payload)->assertOk();
+    Http::assertNothingSent();
+    Bus::assertDispatched(VerifyPayfastBookingPayment::class, fn ($job) => $job->connection === 'database' && $job->queue === 'default');
+    Bus::assertDispatchedTimes(VerifyPayfastBookingPayment::class, 1);
+    $runVerification = function (int $attempt, bool $retry = false) {
+        $workerJob = Mockery::mock(QueueJob::class);
+        $workerJob->shouldReceive('attempts')->once()->andReturn($attempt);
+        if ($retry) {
+            $workerJob->shouldReceive('release')->once()->with(300);
+        } else {
+            $workerJob->shouldNotReceive('release');
+        }
+
+        $job = Bus::dispatched(VerifyPayfastBookingPayment::class)->last()->setJob($workerJob);
+        $job->handle(app(PayfastNotificationValidator::class), app(PaymentController::class));
+        if (! $retry) {
+            // The real worker releases the uniqueness lock when a job finishes.
+            (new UniqueLock(Cache::store()))->release($job);
+        }
+    };
+
+    $runVerification(1);
+    $this->assertDatabaseHas('payment_gateway_logs', [
+        'booking_id' => $bookingId, 'event' => 'verify', 'message' => 'PayFast did not confirm the payment notification',
+    ]);
+    expect(Bus::dispatched(SendPayfastStaffNotification::class))->toHaveCount(1);
+
+    $this->post($notify, $payload)->assertOk();
+    $runVerification(1, true);
+    $runVerification(2, true);
+    expect(Bus::dispatched(SendPayfastStaffNotification::class))->toHaveCount(1);
+    $runVerification(3);
+    expect(Bus::dispatched(SendPayfastStaffNotification::class))->toHaveCount(2);
+    Bus::assertDispatchedTimes(VerifyPayfastBookingPayment::class, 2);
+    $this->assertDatabaseHas('bookings', ['id' => $bookingId, 'status_payment_id' => 1]);
+    $this->assertDatabaseCount('booking_payments', 0);
+    $this->assertDatabaseCount('alerts', 1);
+    Bus::assertNotDispatchedAfterResponse(FulfillBookingPayment::class);
+    Bus::assertNotDispatched(FulfillBookingPayment::class);
+
+    $this->post($notify, $payload)->assertOk();
+    $runVerification(1);
+    $this->post($notify, $payload)->assertOk();
+    Http::assertSentCount(5);
+    $this->assertDatabaseCount('payfast_verification_attempts', 5);
+    foreach ([
+        [1, 'rejected', 'payfast_invalid', 200],
+        [1, 'unavailable', 'http_error', 503],
+        [2, 'unavailable', 'unexpected_response', 200],
+        [3, 'unavailable', 'http_error', 503],
+        [1, 'confirmed', 'payfast_valid', 200],
+    ] as [$attempt, $outcome, $reason, $status]) {
+        $this->assertDatabaseHas('payfast_verification_attempts', [
+            'team_id' => $booking->team_id,
+            'booking_id' => $bookingId,
+            'gateway_id' => $gateway->id,
+            'checkout_reference' => $reference,
+            'payfast_payment_id' => $payload['pf_payment_id'],
+            'sandbox' => true,
+            'attempt' => $attempt,
+            'max_attempts' => 3,
+            'outcome' => $outcome,
+            'reason' => $reason,
+            'http_status' => $status,
+        ]);
+    }
+    Log::shouldNotHaveReceived('info', ['PayFast verification attempt', Mockery::any()]);
     $this->assertDatabaseHas('bookings', ['id' => $bookingId, 'status_payment_id' => 2, 'tot_paid' => $amount]);
     $this->assertDatabaseCount('booking_payments', 1);
+    expect(Bus::dispatched(FulfillBookingPayment::class))->toHaveCount(1);
     Bus::assertDispatchedAfterResponse(FulfillBookingPayment::class);
-    Bus::assertDispatchedAfterResponseTimes(SendPayfastStaffNotification::class, 3);
+    expect(Bus::dispatched(SendPayfastStaffNotification::class))->toHaveCount(3);
     Mail::shouldReceive('raw')->once()->withArgs(fn ($body) => str_contains($body, 'marked paid')
         && str_contains($body, '123456789'));
-    Bus::dispatchedAfterResponse(SendPayfastStaffNotification::class)->last()->handle();
+    Bus::dispatched(SendPayfastStaffNotification::class)->last()->handle();
     $this->assertDatabaseHas('emails', [
         'receiver' => 'site-staff@example.test',
         'team_id' => $booking->team_id,
         'subject' => "PayFast payment confirmed - {$booking->reference}",
         'sent' => true,
     ]);
+
+    DB::table('payfast_verification_attempts')->where('booking_id', $bookingId)->delete();
+    $this->assertDatabaseHas('payment_gateway_logs', [
+        'booking_id' => $bookingId, 'event' => 'verify', 'message' => null,
+    ]);
+    $this->assertDatabaseCount('booking_payments', 1);
 });
 
 function createV2CheckoutCompletionFixture(): array
