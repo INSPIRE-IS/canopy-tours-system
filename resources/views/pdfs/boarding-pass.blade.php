@@ -5,10 +5,7 @@
     <title>Boarding Pass</title>
 @php
     $isPdf = isset($pdfMode) && $pdfMode === true;
-    function pdf_asset($path) {
-        return config('app.url') . $path; 
-    }
-    
+    $pdfAsset = static fn ($path) => config('app.url') . $path;
 @endphp
     <style>
         @font-face {
@@ -108,7 +105,7 @@
         .ticket-wrapper {
             width: 100%;
             height: auto;
-            background: url('{{ pdf_asset("/images/boarding_pass_assets/header-bg.png") }}') no-repeat center top;
+            background: url('{{ $pdfAsset("/images/boarding_pass_assets/header-bg.png") }}') no-repeat center top;
             background-size: cover;
             position: relative;
             z-index: 0;
@@ -174,7 +171,7 @@
             right: 0;
             height: 260px;
 
-            background: url('{{ pdf_asset('/images/boarding_pass_assets/tree_transparent.png') }}')
+            background: url('{{ $pdfAsset('/images/boarding_pass_assets/tree_transparent.png') }}')
                 center bottom no-repeat;
             background-size: contain;
 
@@ -191,7 +188,7 @@
             right: -20px;
             height: 320px;              /* THIS controls visible size */
 
-            background: url('{{ pdf_asset('/images/boarding_pass_assets/tree_transparent.png') }}')
+            background: url('{{ $pdfAsset('/images/boarding_pass_assets/tree_transparent.png') }}')
                 center bottom no-repeat;
 
             background-size: 300%;      /* THIS scales the image */
@@ -338,7 +335,7 @@
             position: absolute;
             margin-top: 70px;
             inset: 0;
-            background: url('{{ pdf_asset('/images/boarding_pass_assets/body-bg.png') }}') center top no-repeat;
+            background: url('{{ $pdfAsset('/images/boarding_pass_assets/body-bg.png') }}') center top no-repeat;
             background-size: cover;
             opacity: 0.7;          /* <- watermark effect */
             z-index: -1;            /* stays behind text */
@@ -467,13 +464,13 @@
 
                     <span class="term-section-header">
                         <img
-                            src="{{ pdf_asset('/images/boarding_pass_assets/11.png') }}"
+                            src="{{ $pdfAsset('/images/boarding_pass_assets/11.png') }}"
                             class="term-section-icon"
                         >
                         <span class="text-8" style="margin-top: 2px">PLEASE CHECK IN 15 MINUTES BEFORE THE FLIGHT DEPARTS.</span>
                     </span>
 
-                    <img src="{{ pdf_asset('/images/boarding_pass_assets/qr.png') }}" class="qr-left">
+                    <img src="{{ $pdfAsset('/images/boarding_pass_assets/qr.png') }}" class="qr-left">
                 </div>
 
                 <!-- RIGHT SECTION -->

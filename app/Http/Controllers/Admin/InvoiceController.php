@@ -13,13 +13,13 @@ use App\Models\Invoice;
 use App\Models\InvoiceTemplate;
 use App\Models\Team;
 use App\Models\TypeInvoice;
+use App\Services\BoardingPassPdf;
 use App\Services\RendererService;
 use App\Services\EmailDispatchService;
 use Barryvdh\DomPDF\Facade\Pdf;
 use App\Models\File;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
-use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -456,22 +456,7 @@ class InvoiceController extends Controller
                 $disk = Storage::disk('public');
                 $fullPath = $disk->path($passFilename);
                 $disk->makeDirectory($dir);
-                $chromePath = config('browsershot.chrome_path');
-                if (empty($chromePath)) {
-                    Log::warning('Browsershot chrome path not resolved; using default detection.', [
-                        'env_path' => env('BROWSERSHOT_CHROME_PATH'),
-                    ]);
-                }
-                $shot = Browsershot::html($html);
-                if (!empty($chromePath)) {
-                    $shot->setChromePath($chromePath);
-                }
-                $shot->format('A4')
-                    ->showBackground()
-                    ->margins(0, 0, 0, 0)
-                    ->scale(1.0)
-                    ->timeout(60000)
-                    ->save($fullPath);
+                app(BoardingPassPdf::class)->save(Browsershot::html($html), $fullPath);
                 $passPath = $passFilename;
                 if ($passFile) {
                     $passFile->update([

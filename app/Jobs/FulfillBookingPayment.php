@@ -12,6 +12,7 @@ use App\Models\Email;
 use App\Models\File;
 use App\Models\Invoice;
 use App\Models\TypeInvoice;
+use App\Services\BoardingPassPdf;
 use App\Services\EmailDispatchService;
 use App\Services\RendererService;
 use Barryvdh\DomPDF\Facade\Pdf;
@@ -21,7 +22,6 @@ use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
@@ -197,25 +197,7 @@ class FulfillBookingPayment implements ShouldQueue
             $passData = app(PaymentController::class)->getPassDetails($bookingItem);
             $html = view('pdfs.boarding-pass', ['data' => $passData])->render();
             $disk->makeDirectory("pass/{$bookingItem->id}");
-            $chromePath = config('browsershot.chrome_path');
-            if (empty($chromePath)) {
-                Log::warning('Browsershot chrome path not resolved; using default detection.', [
-                    'env_path' => env('BROWSERSHOT_CHROME_PATH'),
-                ]);
-            }
-            $shot = Browsershot::html($html);
-            if (! empty($chromePath)) {
-                $shot->setChromePath($chromePath);
-            }
-            if (config('browsershot.no_sandbox', false)) {
-                $shot->noSandbox();
-            }
-            $shot->format('A4')
-                ->showBackground()
-                ->margins(0, 0, 0, 0)
-                ->scale(1.0)
-                ->timeout(60000)
-                ->save($disk->path($path));
+            app(BoardingPassPdf::class)->save(Browsershot::html($html), $disk->path($path));
 
             File::withTrashed()->updateOrCreate(
                 [

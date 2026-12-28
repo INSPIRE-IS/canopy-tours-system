@@ -12,6 +12,10 @@ use App\Models\Gateway;
 use App\Models\GatewayConfig;
 use App\Models\GatewayLog;
 use App\Models\PublicBookingHold;
+use App\Http\Controllers\Admin\BookingsController;
+use App\Http\Controllers\Admin\InvoiceController;
+use App\Services\BoardingPassPdf;
+use Spatie\Browsershot\Browsershot;
 use App\Services\EmailDispatchService;
 use App\Services\PayfastNotificationValidator;
 use App\Services\PayfastService;
@@ -859,6 +863,100 @@ it('attaches an item-specific boarding pass for every linked booking activity', 
         ->where('booking_id', $booking->id)
         ->where('type_file_id', 6)
         ->count())->toBe(2);
+});
+
+it('isolates Chrome storage when the worker has no home and cleans up after rendering', function (bool $fail) {
+    config(['browsershot.chrome_path' => '/test/chrome', 'browsershot.no_sandbox' => $fail]);
+    $shot = new class('https://example.test') extends Browsershot {
+        public array $options;
+
+        public function save(string $targetPath): void
+        {
+            $this->options = $this->createPdfCommand($targetPath)['options'];
+            expect(is_writable($this->options['env']['HOME']))->toBeTrue();
+            if (in_array('--no-sandbox', $this->options['args'], true)) {
+                throw new RuntimeException('Test browser failure');
+            }
+        }
+    };
+
+    $home = getenv('HOME');
+    putenv('HOME');
+    try {
+        $render = fn () => app(BoardingPassPdf::class)->save($shot, 'test.pdf');
+        if ($fail) {
+            expect($render)->toThrow(RuntimeException::class, 'Test browser failure');
+        } else {
+            $render();
+        }
+        expect(getenv('HOME'))->toBeFalse();
+        expect($shot->options['executablePath'])->toBe('/test/chrome');
+        expect(is_dir($shot->options['env']['HOME']))->toBeFalse();
+    } finally {
+        $home === false ? putenv('HOME') : putenv('HOME='.$home);
+    }
+})->with([true, false]);
+
+it('renders distinct boarding passes repeatedly inside one worker without registering a global helper', function () {
+    config(['app.url' => 'https://passes.example.test']);
+    $data = testBoardingPassData();
+    foreach (['First guest', 'Second guest'] as $guest) {
+        $data['passenger_name'] = $guest;
+        $html = view('pdfs.boarding-pass', compact('data'))->render();
+        expect($html)->toContain(strtoupper($guest), 'https://passes.example.test/images/boarding_pass_assets/header-bg.png', 'Arrive early.', 'Test footer');
+    }
+
+    expect(function_exists('pdf_asset'))->toBeFalse();
+});
+
+function testBoardingPassData(): array
+{
+    return [
+        'passenger_name' => 'Test guest',
+        'flight' => 'Canopy Tour',
+        'address' => 'Tour reception',
+        'date' => '2026-12-31',
+        'boarding_time' => '09:30:00',
+        'seat' => 'A1',
+        'seats_booked' => 1,
+        'sections' => [['title' => 'Arrival', 'items' => ['Arrive early.']]],
+        'footer' => 'Test footer',
+    ];
+}
+
+it('creates a missing boarding pass on invoice resend and reuses it on the next resend', function () {
+    Mail::fake();
+    Storage::fake('public');
+    $booking = createPaidV2CheckoutBooking($this, createV2CheckoutCompletionFixture());
+    $this->mock(EmailDispatchService::class)->shouldReceive('canSendManual')->twice()->with($booking->team_id)->andReturnTrue();
+    $this->mock(BookingsController::class)->shouldReceive('getPassDetails')->once()->andReturn(testBoardingPassData());
+    $this->mock(BoardingPassPdf::class)->shouldReceive('save')->once()->andReturnUsing(function ($shot, $path) {
+        file_put_contents($path, 'test boarding pass');
+    });
+
+    $controller = app(InvoiceController::class);
+    $controller->resend_invoice($booking->id);
+    $controller->resend_invoice($booking->id);
+
+    Mail::assertSent(BookingMail::class, 2);
+    expect(DB::table('files')->where('booking_id', $booking->id)->where('type_file_id', 6)->count())->toBe(1);
+});
+
+it('preserves payment without sending an incomplete email when boarding pass generation fails', function () {
+    Mail::fake();
+    Storage::fake('public');
+    $booking = createPaidV2CheckoutBooking($this, createV2CheckoutCompletionFixture());
+    $this->mock(PaymentController::class)->shouldReceive('getPassDetails')->once()->andReturn(testBoardingPassData());
+    $this->mock(BoardingPassPdf::class)->shouldReceive('save')->once()->andThrow(new RuntimeException('Chrome failed'));
+    $emailDispatch = Mockery::mock(EmailDispatchService::class);
+    $emailDispatch->shouldReceive('canSendAutomatic')->once()->andReturnTrue();
+
+    expect(fn () => (new FulfillBookingPayment($booking->id))->handle($emailDispatch, app(RendererService::class)))
+        ->toThrow(RuntimeException::class, 'Chrome failed');
+
+    $this->assertDatabaseHas('bookings', ['id' => $booking->id, 'status_payment_id' => 2]);
+    $this->assertDatabaseMissing('files', ['booking_id' => $booking->id, 'type_file_id' => 6]);
+    Mail::assertNothingSent();
 });
 
 it('keeps the booking paid and the email retryable when automatic delivery fails', function () {
