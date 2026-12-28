@@ -21,6 +21,7 @@ class ReconcilePayfastBooking extends Command
         {--reference= : Booking reference, e.g. REF-JZBYVJ}
         {--from= : Start date (YYYY-MM-DD)}
         {--to= : End date (YYYY-MM-DD)}';
+    // php artisan payfast:reconcile --team=3 --reference=REF-JZBYVJ --from=2026-12-17 --to=2026-12-18
 
     protected $description = 'Read live PayFast transaction history and reconcile one booking without changing it';
 
@@ -61,7 +62,7 @@ class ReconcilePayfastBooking extends Command
             ->where('event', 'submit')
             ->whereNotNull('m_payment_id')
             ->get(['m_payment_id', 'amount_gross'])
-            ->filter(fn (GatewayLog $attempt) => filled($attempt->m_payment_id))
+            ->filter(fn(GatewayLog $attempt) => filled($attempt->m_payment_id))
             ->groupBy('m_payment_id');
 
         if ($attempts->isEmpty()) {
@@ -106,7 +107,7 @@ class ReconcilePayfastBooking extends Command
         }
 
         try {
-            $matches = $this->findPayments($merchantId, $passphrase, $from, $to, $attempts->keys()->map(fn ($key) => (string) $key)->all());
+            $matches = $this->findPayments($merchantId, $passphrase, $from, $to, $attempts->keys()->map(fn($key) => (string) $key)->all());
         } catch (ConnectionException) {
             Log::warning('PayFast reconciliation could not connect', $logContext);
             $this->error('Unable to verify: could not connect to PayFast.');
@@ -137,12 +138,17 @@ class ReconcilePayfastBooking extends Command
             $result = match (true) {
                 $originalAmounts->isEmpty() => 'Checkout amount unavailable',
                 $row['Currency'] !== 'ZAR', $gross === null,
-                ! $originalAmounts->contains(fn ($amount) => $this->formatAmount($amount) === $gross) => 'Amount or currency mismatch',
+                ! $originalAmounts->contains(fn($amount) => $this->formatAmount($amount) === $gross) => 'Amount or currency mismatch',
                 default => 'Matched funds received',
             };
-            $rows[] = array_map(fn ($value) => OutputFormatter::escape(preg_replace('/[[:cntrl:]]/', '', $value)), [
-                $row['Date'], $row['M Payment ID'], $row['PF Payment ID'], $row['Currency'], $row['Gross'],
-                $originalAmounts->implode(' / '), $result,
+            $rows[] = array_map(fn($value) => OutputFormatter::escape(preg_replace('/[[:cntrl:]]/', '', $value)), [
+                $row['Date'],
+                $row['M Payment ID'],
+                $row['PF Payment ID'],
+                $row['Currency'],
+                $row['Gross'],
+                $originalAmounts->implode(' / '),
+                $result,
             ]);
         }
 
@@ -179,8 +185,10 @@ class ReconcilePayfastBooking extends Command
             $csv = $response->json('response') ?? $response->json('data.response') ?? $response->body();
             $rows = $this->parseHistory($csv);
             foreach ($rows as $row) {
-                if (in_array($row['M Payment ID'], $references, true)
-                    && $row['Type'] === 'FUNDS_RECEIVED' && $row['Sign'] === 'CREDIT') {
+                if (
+                    in_array($row['M Payment ID'], $references, true)
+                    && $row['Type'] === 'FUNDS_RECEIVED' && $row['Sign'] === 'CREDIT'
+                ) {
                     $matches[] = $row;
                 }
             }
