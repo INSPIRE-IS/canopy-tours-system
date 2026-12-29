@@ -1,3 +1,4 @@
+import BookingPaymentWindow, { ConfirmEftHold } from './BookingPaymentWindow';
 import BookingToolsModal from '@/Components/BookingToolsModal';
 import BookingRateBreakdown from '@/Components/BookingRateBreakdown';
 import CustomerToolsModal from '@/Components/CustomerToolsModal';
@@ -45,6 +46,8 @@ export default function Dashboard({
     const ENABLE_SEARCH_DROPDOWN = false;
     const { props } = usePage();
     const { flash } = props;
+    const [eftBooking, setEftBooking] = useState(null);
+    const canHoldForEft = booking => props.permissions?.bookings_edit && !!booking?.payment_window?.expires_at;
     const { showToast } = useToast();
     const filterDiagnosticTimer = useRef(null);
     const lastFilterDiagnostic = useRef(null);
@@ -338,6 +341,11 @@ export default function Dashboard({
             setConfirmOpen(true);
             setSelectedBooking(booking);
             setConfirmAction(buildReinstateAction(booking));
+        }
+        if (tool === 'hold_for_eft') {
+            setBookingToolsTarget(null);
+            setEftBooking(booking);
+            return;
         }
         if (tool === 'restore_expired_booking') {
             setBookingToolsTarget(null);
@@ -1466,6 +1474,7 @@ export default function Dashboard({
                                                                                     Payment expired
                                                                                 </span>
                                                                             )}
+                                                                            <BookingPaymentWindow paymentWindow={booking.payment_window} />
                                                                         </td>
                                                                         <td className="w-[95px] p-3">{booking.bookingPax}</td>
                                                                         <td className="w-[268px] p-3">
@@ -1533,11 +1542,12 @@ export default function Dashboard({
                                                                                         )}
                                                                                     </div>
                                                                                 </div>
-                                                                                {(booking.is_payment_expired || booking.is_cancelled) && (
+                                                                                {(booking.is_payment_expired || booking.is_cancelled || canHoldForEft(booking)) && (
                                                                                     <button
                                                                                         type="button"
                                                                                         onClick={(e) => openBookingToolsModal(e, {
                                                                                             ...booking,
+                                                                                            canHoldForEft: canHoldForEft(booking),
                                                                                             active_slot_pax: row.totalPax,
                                                                                             maxPax: row.maxPax,
                                                                                         })}
@@ -1617,6 +1627,7 @@ export default function Dashboard({
                     </div>
                 </div>
 
+                {eftBooking && <ConfirmEftHold booking={eftBooking} onClose={() => setEftBooking(null)} />}
                 {bookingToolsTarget && (
                     <BookingToolsModal
                         booking={bookingToolsTarget.booking}

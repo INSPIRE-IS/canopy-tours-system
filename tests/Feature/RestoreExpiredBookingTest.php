@@ -146,6 +146,98 @@ function createRestoreTestBooking(array $fixture, string $reference, int $pax, s
     return $bookingId;
 }
 
+function createEftPendingBooking(array $fixture, string $ref = 'REF-EFT'): int
+{
+    $id = createRestoreTestBooking($fixture, $ref, 2, '2032-04-10', false);
+    DB::table('bookings')->where('id', $id)->update(['session_id' => 'online-'.$ref]);
+
+    return $id;
+}
+
+it('shows the latest PayFast deadline and the staff hold on the booking board and detail page', function () {
+    $fixture = createExpiredRestoreFixture();
+    $id = createEftPendingBooking($fixture);
+    DB::table('booking_fees')->insert([
+        'booking_item_id' => DB::table('booking_items')->where('booking_id', $id)->value('id'),
+        'tot_paid' => 0, 'tot_amount' => 1790, 'team_id' => $fixture['teamId'],
+    ]);
+    $this->actingAs($fixture['user']);
+    Illuminate\Support\Facades\Gate::define('bookings_access', fn () => true);
+    DB::table('teams')->where('id', $fixture['teamId'])->update(['frontend_unpaid_booking_expiry_hours' => 5]);
+    foreach ([['submit', 60], ['submit', 30], ['notify', 5]] as [$event, $minutes]) {
+        DB::table('payment_gateway_logs')->insert([
+            'booking_id' => $id, 'event' => $event, 'team_id' => $fixture['teamId'],
+            'created_at' => now()->subMinutes($minutes), 'updated_at' => now(),
+        ]);
+    }
+    $this->withoutVite();
+    $deadline = now()->setTimezone('Africa/Johannesburg')->addMinutes(270)->toIso8601String();
+    $board = fn () => $this->get(route('admin.bookings.index'))->assertOk()->viewData('page')['props']['bookings'];
+    $detail = fn () => $this->get(route('admin.bookings.add', $id))->assertOk()->viewData('page')['props']['paymentWindow'];
+    expect(collect($board())->firstWhere('id', $id)['payment_window']['expires_at'])->toBe($deadline)
+        ->and($detail()['expires_at'])->toBe($deadline);
+    $this->post(route('admin.bookings.hold-for-eft', $id))->assertSessionHas('success');
+    expect(collect($board())->firstWhere('id', $id)['payment_window']['staff_managed'])->toBeTrue()
+        ->and($detail()['expires_at'])->toBeNull();
+});
+
+it('holds an active unpaid online booking without altering its balance, inventory or staff ownership', function () {
+    $fixture = createExpiredRestoreFixture();
+    $id = createEftPendingBooking($fixture);
+    $other = createEftPendingBooking($fixture, 'REF-NO-HOLD');
+    $before = Booking::findOrFail($id);
+    $slot = DB::table('booking_inventories')->where('booking_item_id', $before->booking_items()->firstOrFail()->id)->first();
+    $this->actingAs($fixture['user'])->post(route('admin.bookings.hold-for-eft', $id))
+        ->assertRedirect()->assertSessionHas('success');
+
+    $held = $before->fresh();
+    expect($held->payment_window_restored_at)->not->toBeNull()
+        ->and($held->updated_by_id)->toBe($fixture['user']->id)
+        ->and($held->only(['tot_paid', 'grand_tot_due', 'status_payment_id', 'user_id', 'session_id']))
+        ->toEqual($before->only(['tot_paid', 'grand_tot_due', 'status_payment_id', 'user_id', 'session_id']))
+        ->and($held->booking_payments()->exists())->toBeFalse();
+    $this->assertDatabaseHas('booking_inventories', (array) $slot);
+    $this->travel(4)->hours();
+    $this->actingAs($fixture['user'])->post(route('admin.bookings.hold-for-eft', $id))->assertSessionHas('error');
+    expect(DB::table('audit_logs')->where('subject_type', Booking::class)->where('subject_id', $id)
+        ->where('description', 'Booking held for EFT by staff')->where('user_id', $fixture['user']->id)->count())->toBe(1);
+    $this->artisan('bookings:expire-unpaid-front', ['--force' => true])->assertExitCode(0);
+    expect($held->fresh()->payment_window_expired_at)->toBeNull()
+        ->and($held->fresh()->payment_window_restored_at->equalTo($held->payment_window_restored_at))->toBeTrue()
+        ->and(Booking::findOrFail($other)->payment_window_expired_at)->not->toBeNull();
+});
+
+it('does not hold paid, partially paid, expired, admin or disabled-site bookings', function () {
+    $fixture = createExpiredRestoreFixture();
+    $this->actingAs($fixture['user']);
+    foreach ([
+        ['status_payment_id' => 2],
+        ['tot_paid' => 100],
+        ['payment_window_expired_at' => now()],
+        ['session_id' => null],
+        ['user_id' => $fixture['user']->id],
+        [],
+    ] as $n => $changes) {
+        $id = createEftPendingBooking($fixture, 'REF-EFT-'.$n);
+        if ($changes) {
+            DB::table('bookings')->where('id', $id)->update($changes);
+        } else {
+            DB::table('teams')->where('id', $fixture['teamId'])->update(['frontend_unpaid_booking_expiry_hours' => 0]);
+        }
+        $this->post(route('admin.bookings.hold-for-eft', $id))->assertSessionHas('error');
+        expect(Booking::findOrFail($id)->payment_window_restored_at)->toBeNull();
+    }
+});
+
+it('limits EFT holds to the signed-in site', function () {
+    $fixture = createExpiredRestoreFixture();
+    $id = createEftPendingBooking($fixture);
+    $other = DB::table('teams')->insertGetId(['name' => 'Other EFT site', 'created_at' => now(), 'updated_at' => now()]);
+    DB::table('bookings')->where('id', $id)->update(['team_id' => $other]);
+    $this->actingAs($fixture['user'])->post(route('admin.bookings.hold-for-eft', $id))->assertNotFound();
+    expect(DB::table('bookings')->where('id', $id)->value('payment_window_restored_at'))->toBeNull();
+});
+
 it('restores an expired booking as staff managed and prevents automatic re-expiry', function () {
     $fixture = createExpiredRestoreFixture(8);
     $bookingId = createRestoreTestBooking($fixture, 'REF-RESTORE', 2, '2032-04-10', true);
@@ -225,6 +317,12 @@ it('requires booking edit permission to restore an expired booking', function ()
         'created_at' => now(),
         'updated_at' => now(),
     ]);
+
+    $pending = createEftPendingBooking($fixture);
+    $this->actingAs(User::query()->findOrFail($userId))
+        ->post(route('admin.bookings.hold-for-eft', $pending))
+        ->assertForbidden();
+    expect(Booking::findOrFail($pending)->payment_window_restored_at)->toBeNull();
 
     $this->actingAs(User::query()->findOrFail($userId))
         ->post(route('admin.bookings.restore-expired', $bookingId))

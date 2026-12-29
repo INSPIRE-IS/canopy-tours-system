@@ -67,6 +67,7 @@ use App\Models\InvoiceTemplate;
 use App\Models\TypeInvoice;
 use App\Models\Questionnaire;
 use App\Models\State;
+use App\Models\GatewayLog;
 use App\Models\Team;
 use App\Services\Calendar\ServiceCalendarBuilder;
 use App\Models\TypeAlert;
@@ -570,6 +571,46 @@ class BookingsController extends Controller
         ];
     }
 
+    // Match bookings:expire-unpaid-front. Both admin screens preload booking_payments.
+    private function paymentWindows(iterable $bookings, int $teamId): array
+    {
+        $pending = collect($bookings)->filter(fn (Booking $booking) =>
+            (int) $booking->team_id === $teamId && ! $booking->trashed()
+            && $booking->session_id !== null && $booking->user_id === null
+            && (int) $booking->status_payment_id === 1 && (float) $booking->tot_paid === 0.0
+            && $booking->payment_window_expired_at === null
+            && ! $booking->booking_payments->contains('status_payment_id', 2)
+        )->keyBy('id');
+        if ($pending->isEmpty()) {
+            return [];
+        }
+
+        $hours = (int) (Team::whereKey($teamId)->value('frontend_unpaid_booking_expiry_hours') ?? 3);
+        $timed = $pending->whereNull('payment_window_restored_at');
+        $submits = $hours > 0 && $timed->isNotEmpty()
+            ? GatewayLog::whereIn('booking_id', $timed->keys())
+                ->where('event', 'submit')->groupBy('booking_id')
+                ->selectRaw('booking_id, MAX(created_at) AS last_submit')->pluck('last_submit', 'booking_id')
+            : collect();
+
+        return $pending->map(function (Booking $booking) use ($hours, $submits) {
+            if ($booking->payment_window_restored_at !== null) {
+                return ['staff_managed' => true, 'expires_at' => null];
+            }
+            if ($hours <= 0) {
+                return null;
+            }
+
+            $submitted = $submits->get($booking->id);
+            $from = $submitted ? Carbon::parse($submitted) : $booking->created_at->copy();
+
+            return [
+                'staff_managed' => false,
+                'expires_at' => $from->setTimezone('Africa/Johannesburg')->addHours($hours)->toIso8601String(),
+            ];
+        })->all();
+    }
+
     public function index(Request $request)
     {
 
@@ -599,7 +640,7 @@ class BookingsController extends Controller
             $bookingsQuery->operational();
         }
 
-        $bookings = $bookingsQuery->get();
+        $paymentWindows = $this->paymentWindows($bookingsQuery->get(), (int) $teamId);
 
         $bookingItemRelations = [
             'booking' => function ($query) use ($includeInactive) {
@@ -672,7 +713,7 @@ class BookingsController extends Controller
                 })->values();
             });
 
-        $formatted = $booking_items->map(function ($booking_item) use ($vatMultiplier, $linkedActivitiesByBookingId) {
+        $formatted = $booking_items->map(function ($booking_item) use ($vatMultiplier, $linkedActivitiesByBookingId, $paymentWindows) {
             try {
                 if (!$booking_item?->booking || !$booking_item?->booking_inventory || !$booking_item?->service) {
                     return null;
@@ -793,6 +834,7 @@ class BookingsController extends Controller
                     'is_cancelled' => $booking_item->trashed() || ($booking_item->booking && $booking_item->booking->trashed()),
                     'is_payment_expired' => $booking_item->booking?->payment_window_expired_at !== null
                         && (int) $booking_item->booking?->status_payment_id !== 2,
+                    'payment_window' => $booking_item->trashed() ? null : ($paymentWindows[$booking_item->booking_id] ?? null),
                     'payment_window_expired_at' => $booking_item->booking?->payment_window_expired_at?->format('Y-m-d H:i:s'),
                 ];
                 return $info;
@@ -4675,6 +4717,7 @@ class BookingsController extends Controller
         $settings = LookupItem::settingsForTeam($user->team_id);
 
         return Inertia::render('Admin/Bookings/Add', [
+            'paymentWindow' => $bookingItem->trashed() ? null : ($this->paymentWindows([$booking], (int) $user->team_id)[$booking->id] ?? null),
             'booking' => $booking,
             'manifest' => $manifest,
             'bookingItem' => $bookingItem,
@@ -4786,6 +4829,31 @@ class BookingsController extends Controller
         });
 
         return back()->with('success', 'Booking reinstated.');
+    }
+
+    public function holdForEft($booking)
+    {
+        abort_if(Gate::denies('bookings_edit'), Response::HTTP_FORBIDDEN);
+        $teamId = (int) auth()->user()->team_id;
+
+        return DB::transaction(function () use ($booking, $teamId) {
+            // Expiry locks and rechecks this same row before releasing capacity.
+            $record = Booking::whereKey($booking)->where('team_id', $teamId)->lockForUpdate()->firstOrFail();
+            $record->load('booking_payments');
+            $window = $this->paymentWindows([$record], $teamId)[$record->id] ?? null;
+            if (! $window || $window['staff_managed'] || ! $record->booking_items()->where('team_id', $teamId)->exists()) {
+                return back()->with('error', 'This booking is no longer eligible for an EFT hold. Check its payment or expiry status.');
+            }
+
+            // Reuse Restore's staff-management marker without recording a payment.
+            $record->update(['payment_window_restored_at' => now(), 'updated_by_id' => auth()->id()]);
+            $this->logAudit('Booking held for EFT by staff', $record, null, [
+                'previous_deadline' => $window['expires_at'],
+                'payment_window_restored_at' => $record->payment_window_restored_at->toIso8601String(),
+            ]);
+
+            return back()->with('success', 'Booking held for EFT. Automatic expiry stopped. Payment is still outstanding.');
+        }, 3);
     }
 
     public function restoreExpired($booking)

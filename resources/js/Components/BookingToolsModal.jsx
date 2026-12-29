@@ -55,6 +55,11 @@ export default function BookingToolsModal({ booking, position, onClose, BookingT
                 <div className="flex flex-col gap-2">
                     <BookingRateBreakdown breakdown={booking.rate_breakdown} compact />
 
+                    {booking.canHoldForEft && !isCancelled && !isPaymentExpired && (
+                        <button type="button" onClick={() => BookingToolClick('hold_for_eft', booking)} className="btn-tool">
+                            Hold for EFT
+                        </button>
+                    )}
                     {isPaymentExpired ? (
                         <>
                             <p className="rounded-lg bg-orange-50 px-3 py-2 text-sm text-orange-800">

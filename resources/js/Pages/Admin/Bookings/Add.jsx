@@ -1,3 +1,4 @@
+import BookingPaymentWindow, { ConfirmEftHold } from './BookingPaymentWindow';
 import CustomerToolsModal from '@/Components/CustomerToolsModal';
 import GuestEmailModal from '@/Components/GuestEmailModal';
 import GuestLinksModal from '@/Components/GuestLinksModal';
@@ -29,6 +30,8 @@ export default function Dashboard({ auth, booking, manifest, bookingItem, staff,
     // console.log("staff", staff);
     const { props } = usePage();
     const { flash } = props;
+    const [confirmEftHold, setConfirmEftHold] = useState(false);
+    const paymentWindow = props.paymentWindow;
     const permissions = props.permissions || {};
     const { showToast } = useToast();
     const [toggleCustomer, setToggleCustomer] = useState(true);
@@ -441,6 +444,17 @@ export default function Dashboard({ auth, booking, manifest, bookingItem, staff,
                     <CancelledBookingBanner message={isPaymentExpiredBooking
                         ? "This unpaid booking's payment window expired. It is available for review only until staff restore it safely."
                         : "Check-in, guest messaging, payment changes, and booking edits are disabled while this booking is cancelled."} />
+                )}
+                {!isCancelledBooking && paymentWindow && (
+                    <div className="mb-4 flex flex-wrap items-center gap-3">
+                        <BookingPaymentWindow paymentWindow={paymentWindow} />
+                        {permissions.bookings_edit && paymentWindow.expires_at && (
+                            <button type="button" className="btn-tool" onClick={() => setConfirmEftHold(true)}>
+                                Hold for EFT
+                            </button>
+                        )}
+                        {confirmEftHold && <ConfirmEftHold booking={booking} onClose={() => setConfirmEftHold(false)} />}
+                    </div>
                 )}
                 {/* top */}
                 <div className="flex justify-between items-center mb-6">
