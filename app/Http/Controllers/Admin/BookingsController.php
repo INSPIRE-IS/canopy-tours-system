@@ -2421,7 +2421,7 @@ class BookingsController extends Controller
             })
             ->with([
                 'seasons' => function ($query) use ($today, $currentSeasonId) {
-                    $query->select('id', 'name', 'start_date', 'end_date', 'service_id', 'rake_rate_adult', 'rake_rate_child', 'rake_rate_guide', 'allow_internal_price_override', 'status')
+                    $query->select('id', 'name', 'start_date', 'end_date', 'service_id', 'rake_rate_adult', 'rake_rate_child', 'rake_rate_guide', 'internal_only', 'allow_internal_price_override', 'status')
                         ->where(function ($subQuery) use ($today, $currentSeasonId) {
                             $subQuery->whereDate('end_date', '>=', $today);
                             if ($currentSeasonId) {
