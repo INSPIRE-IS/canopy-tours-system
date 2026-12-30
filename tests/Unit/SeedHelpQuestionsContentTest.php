@@ -99,3 +99,12 @@ test('help covers consent records, photo refusal and online voucher sales by pay
         ->and(seededHelpQuestion('How do I find gift vouchers sold online?')['business_rules'])->toContain('payment date', 'Redemption')
         ->and(seededHelpQuestion('Which reports are available right now?')['business_rules'])->toContain('Online Gift Voucher Sales');
 });
+
+test('staff help explains board freshness and navigating during a refresh', function () {
+    $article = seededHelpQuestion('How do I know the bookings board is up to date when I change dates?');
+
+    expect($article['is_internal'])->toBeTrue()
+        ->and($article['where'])->toContain('Last checked')
+        ->and($article['business_rules'])->toContain('20 seconds', 'SAST', 'restart the timer', 'keeps your selected date')
+        ->and($article['examples'])->toContain('Retry', 'last places');
+});

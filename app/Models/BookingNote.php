@@ -2,6 +2,8 @@
 
 namespace App\Models;
 
+use App\Traits\RefreshesBookingBoard;
+use App\Services\BookingBoardVersion;
 use DateTimeInterface;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -9,7 +11,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 
 class BookingNote extends Model
 {
-    use HasFactory, SoftDeletes;
+    use HasFactory, SoftDeletes, RefreshesBookingBoard;
 
     public $table = 'booking_notes';
 
@@ -46,4 +48,13 @@ class BookingNote extends Model
     {
         return $date->format('Y-m-d H:i:s');
     }
+
+    protected function refreshBookingBoard(): void
+    {
+        $teamId = $this->booking()->withTrashed()->value('team_id');
+        if ($teamId) {
+            BookingBoardVersion::changed((int) $teamId);
+        }
+    }
+
 }

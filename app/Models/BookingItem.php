@@ -4,6 +4,7 @@ namespace App\Models;
 
 use App\Support\VariedChildPromotion;
 use App\Traits\Auditable;
+use App\Traits\RefreshesBookingBoard;
 use App\Traits\MultiTenantModelTrait;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -12,7 +13,7 @@ use Illuminate\Support\Facades\Log;
 
 class BookingItem extends Model
 {
-    use HasFactory, MultiTenantModelTrait, SoftDeletes, Auditable;
+    use HasFactory, MultiTenantModelTrait, SoftDeletes, Auditable, RefreshesBookingBoard;
 
     public $table = 'booking_items';
 

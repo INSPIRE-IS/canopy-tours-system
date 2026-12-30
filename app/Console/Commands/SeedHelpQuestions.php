@@ -789,6 +789,16 @@ class SeedHelpQuestions extends Command
             ],
             [
                 'category' => 'Bookings - Edit',
+                'question' => 'How do I know the bookings board is up to date when I change dates?',
+                'description' => 'Check the time beside your name. Select <strong>Last checked</strong> to refresh bookings immediately without losing your date or filters.',
+                'where' => '<a href="/admin/bookings">Admin > Bookings</a> > Last checked, beside your name',
+                'business_rules' => 'While the tab is visible, the board checks for site changes every 20 seconds. It reloads bookings only when it detects a change. The time is shown in SAST to the nearest minute, so several checks can show the same time. The date arrows show the bookings already loaded. They do not trigger a new check or restart the timer. If you change dates during an update, the board keeps your selected date and shows the new results for it. Checks pause while the tab is hidden or a booking form or menu is open. They resume when you return or close it.',
+                'examples' => 'If you move from Wednesday to Thursday while the board says Updating..., wait for the update to finish before offering the last places on Thursday. If you see <strong>Update failed - Retry</strong>, select Retry and confirm the board is current before promising availability.',
+                'related' => 'refresh, last checked, availability, missing bookings, date arrows, automatic updates, stale data, retry',
+                'is_internal' => true,
+            ],
+            [
+                'category' => 'Bookings - Edit',
                 'question' => 'How do I search for a guest or booking reference?',
                 'description' => 'Use the search box on Admin > Bookings to filter the bookings list.',
                 'where' => '<a href="/admin/bookings">Admin > Bookings</a> (Search box)',

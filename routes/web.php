@@ -342,6 +342,7 @@ Route::group(['prefix' => 'admin', 'as' => 'admin.', 'middleware' => ['auth', 'v
     Route::put('bookings/{booking}/lead-contact', [BookingsController::class, 'updateLeadContact'])->withTrashed()->name('bookings.lead-contact.update');
     Route::post('bookings/notes', [BookingsController::class, 'addNote'])->name('bookings.notes.store');
     Route::post('bookings/log-checkin', [BookingsController::class, 'logCheckinAction'])->name('bookings.log-checkin');
+    Route::get('bookings/board-version', [BookingsController::class, 'boardVersion'])->name('bookings.board-version');
     Route::post('bookings/filter-diagnostics', [BookingsController::class, 'logFilterDiagnostics'])
         ->middleware('throttle:30,1')->name('bookings.filter-diagnostics');
     Route::post('bookings/cancel-slot', [BookingsController::class, 'cancelSlot'])->name('bookings.cancel-slot');

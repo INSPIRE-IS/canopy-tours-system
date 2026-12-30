@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Admin;
 
+use App\Services\BookingBoardVersion;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\MassDestroyTeamRequest;
 use App\Http\Requests\StoreTeamRequest;
@@ -225,6 +226,9 @@ class TeamController extends Controller
 
         DB::transaction(function () use ($request, $team, $data) {
             $team->update($data);
+            if ($team->wasChanged('frontend_unpaid_booking_expiry_hours')) {
+                BookingBoardVersion::changed((int) $team->id);
+            }
 
             if ((bool) ($request->user()?->is_admin ?? false) && Gate::allows('gateways_edit')) {
                 $this->syncPayfastGatewayConfig($request, $team);

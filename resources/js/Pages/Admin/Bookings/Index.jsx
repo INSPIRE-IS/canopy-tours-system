@@ -1,3 +1,4 @@
+import { watchBookingBoard } from './bookingBoardRefresh';
 import BookingPaymentWindow, { ConfirmEftHold } from './BookingPaymentWindow';
 import BookingToolsModal from '@/Components/BookingToolsModal';
 import BookingRateBreakdown from '@/Components/BookingRateBreakdown';
@@ -11,13 +12,14 @@ import Header from '@/Components/Header';
 import { icons } from '@/icons';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout';
 import { Head, Link, router, usePage } from '@inertiajs/react';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ManifestsModal from './ManifestsModal';
 import ManifestModal from './ManifestModal';
 import EditTimeSlotModal from './EditTimeSlotModal';
 import ViewBookingModal from './ViewBookingModal';
 import NavSelect from '@/Components/NavSelect';
 import DatePicker from '@/Components/DatePicker';
+import { FiRefreshCw } from 'react-icons/fi';
 import WhiteButton from '@/Components/WhiteButton';
 import { addDays, addSeconds, endOfDay, endOfWeek, format, isAfter, isBefore, isSameDay, isValid, isWithinInterval, parse, parseISO, startOfDay, startOfWeek } from 'date-fns';
 import ConfirmModal from '@/Components/ConfirmModal';
@@ -29,10 +31,16 @@ import axios from 'axios';
 // import { useRoute } from 'ziggy-js';
 // import { Ziggy } from '@/ziggy'; // the generated file
 
+const boardClock = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Africa/Johannesburg', day: 'numeric', month: 'short', year: 'numeric',
+    hour: '2-digit', minute: '2-digit',
+});
+// The lightweight check expects JSON, not an Inertia page.
+const boardVersionClient = axios.create({ headers: { Accept: 'application/json' }, timeout: 10000 });
 const filterDiagnosticsClient = axios.create({ headers: { Accept: 'application/json' } });
 
 export default function Dashboard({
-    auth, bookings, activities, lookups, services, closeouts = [],
+    auth, bookings, bookingBoardVersion, bookingsRefreshedAt, activities, lookups, services, closeouts = [],
     bookingFilterDiagnosticsEnabled = false, bookingFilterIncludesInactive = false,
 }) {
     const VIEW_MODES = {
@@ -95,6 +103,12 @@ export default function Dashboard({
         return new URLSearchParams(window.location.search).get('include_cancelled') === '1';
     });
     const [showServices, setShowServices] = useState(false);
+    const [refreshing, setRefreshing] = useState(false);
+    const [visiting, setVisiting] = useState(false);
+    const automaticReload = useRef(null);
+    const checkOnResume = useRef(false);
+    const [lastChecked, setLastChecked] = useState(bookingsRefreshedAt);
+    const [refreshFailed, setRefreshFailed] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
     const [searchOpen, setSearchOpen] = useState(false);
     const [confirmOpen, setConfirmOpen] = useState(false);
@@ -991,6 +1005,76 @@ export default function Dashboard({
         setShowServices(false);
     };
 
+    useEffect(() => {
+        setLastChecked(bookingsRefreshedAt);
+        setRefreshFailed(false);
+    }, [bookingBoardVersion, bookingsRefreshedAt, bookings]);
+
+    const refreshBookings = useCallback((automatic = false) => {
+        let succeeded = false;
+        setRefreshing(true);
+        router.reload({
+            only: ['bookings', 'bookingBoardVersion', 'bookingsRefreshedAt', 'services', 'activities', 'closeouts', 'bookingFilterIncludesInactive'],
+            onCancelToken: (token) => {
+                if (automatic) automaticReload.current = token;
+            },
+            onSuccess: () => {
+                succeeded = true;
+                setRefreshFailed(false);
+            },
+            onFinish: (visit) => {
+                if (!succeeded && !visit.cancelled && !visit.interrupted) {
+                    setRefreshFailed(true);
+                }
+                automaticReload.current = null;
+                setRefreshing(false);
+            },
+        });
+    }, []);
+
+    // Inertia v1 visits can interrupt each other. Never poll over a staff action.
+    useEffect(() => {
+        const start = router.on('start', () => setVisiting(true));
+        const finish = router.on('finish', () => setVisiting(false));
+        return () => {
+            start();
+            finish();
+        };
+    }, []);
+
+    const boardBusy = Boolean(
+        eftBooking || confirmOpen || bookingToolsTarget || customerToolsTarget || linkedActivitiesTarget ||
+        isEditTimeSlotModalOpen || isViewBookingModalOpen || isEmailModalOpen || guestLinksTarget ||
+        bookingNotesTarget || isManifestModalOpen || isManifestsModalOpen || checkInTarget || feedbackTarget ||
+        viewDocsIndex !== null || showServices || (ENABLE_SEARCH_DROPDOWN && searchOpen)
+    );
+
+    useEffect(() => {
+        if (boardBusy) {
+            checkOnResume.current = true;
+            automaticReload.current?.cancel();
+            return;
+        }
+        if (refreshing || visiting || !bookingBoardVersion) return;
+
+        const checkNow = checkOnResume.current;
+        checkOnResume.current = false;
+        return watchBookingBoard({
+            version: bookingBoardVersion,
+            checkNow,
+            readVersion: async (signal) => {
+                const { data } = await boardVersionClient.get(route('admin.bookings.board-version'), { signal });
+                return data?.version;
+            },
+            onUnchanged: () => {
+                setLastChecked(boardClock.format(new Date()));
+                setRefreshFailed(false);
+            },
+            onChange: () => refreshBookings(true),
+            onFailure: () => setRefreshFailed(true),
+        });
+    }, [boardBusy, bookingBoardVersion, refreshing, visiting, refreshBookings]);
+
     const handleTodayClick = () => {
         [
             'bookings.selectedDate',
@@ -1046,12 +1130,27 @@ export default function Dashboard({
             <Head title="Dashboard" />
             <div className="bg-white min-h-[80%] p-6 ">
                 {/* top */}
-                <div className="flex justify-between items-center mb-6">
-                    <span>
+                <div className="flex flex-wrap justify-between items-center gap-3 mb-6">
+                    <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
                         <span className="font-semibold text-lg text-gray-800 block text-start">Welcome Back, {auth?.user?.name}</span>
-                        {/* <span className="font-semibold text-lg text-gray-800 block text-start">We have 2 Pending Tasks and 5 New Bookings.</span> */}
-
-                    </span>
+                        <button
+                            type="button"
+                            onClick={() => refreshBookings()}
+                            disabled={refreshing}
+                            aria-busy={refreshing}
+                            title={refreshFailed
+                                ? 'Last successful check: ' + lastChecked + ' SAST. Click to retry.'
+                                : 'Refresh bookings and availability without changing filters'}
+                            className={`inline-flex min-h-[28px] items-center gap-1.5 whitespace-nowrap rounded text-xs tabular-nums hover:underline focus-visible:ring-2 focus-visible:ring-primary-14 disabled:cursor-wait ${refreshFailed ? 'text-red-700' : 'text-gray-500 hover:text-primary-14'}`}
+                        >
+                            <FiRefreshCw aria-hidden="true" className={refreshing ? 'h-4 w-4 animate-spin' : 'h-4 w-4'} />
+                            <span aria-live="polite">
+                                {refreshing ? 'Updating...' : refreshFailed ? 'Update failed - Retry' : (
+                                    <>Last checked: {lastChecked} SAST</>
+                                )}
+                            </span>
+                        </button>
+                    </div>
                     <div className="flex flex-wrap items-center gap-4">
                         <div className="flex flex-wrap items-end gap-3">
                             <div className="flex flex-wrap items-center gap-2">

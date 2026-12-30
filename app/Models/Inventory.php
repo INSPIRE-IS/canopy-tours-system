@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Traits\Auditable;
+use App\Traits\RefreshesBookingBoard;
 use App\Traits\MultiTenantModelTrait;
 use Carbon\Carbon;
 use DateTimeInterface;
@@ -13,7 +14,7 @@ use App\Models\InventorySlotRange;
 
 class Inventory extends Model
 {
-    use SoftDeletes, MultiTenantModelTrait, Auditable, HasFactory;
+    use SoftDeletes, MultiTenantModelTrait, Auditable, HasFactory, RefreshesBookingBoard;
 
     public $table = 'inventories';
 
