@@ -8,6 +8,7 @@ let reads;
 let reloads;
 let confirmed;
 let errors;
+let expired;
 
 function watch(readVersion, checkNow = false) {
     stop = watchBookingBoard({
@@ -20,6 +21,7 @@ function watch(readVersion, checkNow = false) {
         onChange: () => reloads++,
         onUnchanged: () => confirmed++,
         onFailure: () => errors++,
+        onSessionExpired: () => expired++,
     });
 }
 
@@ -31,7 +33,7 @@ function hide(hidden) {
 beforeEach(({ mock }) => {
     globalThis.document = Object.assign(new EventTarget(), { hidden: false });
     mock.timers.enable({ apis: ['setTimeout'] });
-    reads = reloads = confirmed = errors = 0;
+    reads = reloads = confirmed = errors = expired = 0;
 });
 
 afterEach(() => {
@@ -108,4 +110,19 @@ test('network errors and login HTML never count as a successful version check an
     assert.equal(errors, 2);
     assert.equal(confirmed, 0);
     assert.equal(reloads, 1);
+});
+
+test('a 401 stops checks even after returning to the tab and does not force navigation', async ({ mock }) => {
+    watch(async () => { throw { response: { status: 401 } }; }, true);
+    await settle();
+    hide(true);
+    hide(false);
+    mock.timers.tick(60000);
+    await settle();
+
+    assert.equal(expired, 1);
+    assert.equal(reads, 1);
+    assert.equal(reloads, 0);
+    assert.equal(confirmed, 0);
+    assert.equal(errors, 0);
 });

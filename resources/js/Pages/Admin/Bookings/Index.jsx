@@ -108,7 +108,8 @@ export default function Dashboard({
     const automaticReload = useRef(null);
     const checkOnResume = useRef(false);
     const [lastChecked, setLastChecked] = useState(bookingsRefreshedAt);
-    const [refreshFailed, setRefreshFailed] = useState(false);
+    const [refreshError, setRefreshError] = useState(null);
+    const sessionExpired = refreshError === 'unauthenticated';
     const [searchQuery, setSearchQuery] = useState('');
     const [searchOpen, setSearchOpen] = useState(false);
     const [confirmOpen, setConfirmOpen] = useState(false);
@@ -1007,7 +1008,7 @@ export default function Dashboard({
 
     useEffect(() => {
         setLastChecked(bookingsRefreshedAt);
-        setRefreshFailed(false);
+        setRefreshError(null);
     }, [bookingBoardVersion, bookingsRefreshedAt, bookings]);
 
     const refreshBookings = useCallback((automatic = false) => {
@@ -1020,11 +1021,11 @@ export default function Dashboard({
             },
             onSuccess: () => {
                 succeeded = true;
-                setRefreshFailed(false);
+                setRefreshError(null);
             },
             onFinish: (visit) => {
                 if (!succeeded && !visit.cancelled && !visit.interrupted) {
-                    setRefreshFailed(true);
+                    setRefreshError('retry');
                 }
                 automaticReload.current = null;
                 setRefreshing(false);
@@ -1055,7 +1056,7 @@ export default function Dashboard({
             automaticReload.current?.cancel();
             return;
         }
-        if (refreshing || visiting || !bookingBoardVersion) return;
+        if (sessionExpired || refreshing || visiting || !bookingBoardVersion) return;
 
         const checkNow = checkOnResume.current;
         checkOnResume.current = false;
@@ -1068,12 +1069,13 @@ export default function Dashboard({
             },
             onUnchanged: () => {
                 setLastChecked(boardClock.format(new Date()));
-                setRefreshFailed(false);
+                setRefreshError(null);
             },
             onChange: () => refreshBookings(true),
-            onFailure: () => setRefreshFailed(true),
+            onFailure: () => setRefreshError('retry'),
+            onSessionExpired: () => setRefreshError('unauthenticated'),
         });
-    }, [boardBusy, bookingBoardVersion, refreshing, visiting, refreshBookings]);
+    }, [boardBusy, bookingBoardVersion, refreshing, visiting, sessionExpired, refreshBookings]);
 
     const handleTodayClick = () => {
         [
@@ -1122,6 +1124,11 @@ export default function Dashboard({
             { pax: 0, price: 0, paid: 0, due: 0 }
         );
     }, [slotRows]);
+    let refreshLabel = 'Last checked: ' + lastChecked + ' SAST';
+    if (refreshing) refreshLabel = 'Updating...';
+    else if (sessionExpired) refreshLabel = 'Session expired \u00b7 Sign in again';
+    else if (refreshError) refreshLabel = 'Update failed - Retry';
+
     return (
         <AuthenticatedLayout
             user={auth.user}
@@ -1138,17 +1145,15 @@ export default function Dashboard({
                             onClick={() => refreshBookings()}
                             disabled={refreshing}
                             aria-busy={refreshing}
-                            title={refreshFailed
-                                ? 'Last successful check: ' + lastChecked + ' SAST. Click to retry.'
-                                : 'Refresh bookings and availability without changing filters'}
-                            className={`inline-flex min-h-[28px] items-center gap-1.5 whitespace-nowrap rounded text-xs tabular-nums hover:underline focus-visible:ring-2 focus-visible:ring-primary-14 disabled:cursor-wait ${refreshFailed ? 'text-red-700' : 'text-gray-500 hover:text-primary-14'}`}
+                            title={sessionExpired
+                                ? 'Sign in again to see current bookings'
+                                : refreshError
+                                    ? 'Last successful check: ' + lastChecked + ' SAST. Click to retry.'
+                                    : 'Refresh bookings and availability without changing filters'}
+                            className={`inline-flex min-h-[28px] items-center gap-1.5 whitespace-nowrap rounded text-xs tabular-nums hover:underline focus-visible:ring-2 focus-visible:ring-primary-14 disabled:cursor-wait ${refreshError ? 'text-red-700' : 'text-gray-500 hover:text-primary-14'}`}
                         >
                             <FiRefreshCw aria-hidden="true" className={refreshing ? 'h-4 w-4 animate-spin' : 'h-4 w-4'} />
-                            <span aria-live="polite">
-                                {refreshing ? 'Updating...' : refreshFailed ? 'Update failed - Retry' : (
-                                    <>Last checked: {lastChecked} SAST</>
-                                )}
-                            </span>
+                            <span aria-live="polite">{refreshLabel}</span>
                         </button>
                     </div>
                     <div className="flex flex-wrap items-center gap-4">
