@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Traits\Auditable;
+use App\Traits\RefreshesBookingBoard;
 use App\Traits\MultiTenantModelTrait;
 use DateTimeInterface;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -11,7 +12,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 
 class Season extends Model
 {
-    use Auditable, HasFactory, MultiTenantModelTrait, SoftDeletes;
+    use Auditable, HasFactory, MultiTenantModelTrait, SoftDeletes, RefreshesBookingBoard;
 
     public $table = 'seasons';
 

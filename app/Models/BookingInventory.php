@@ -5,13 +5,14 @@ namespace App\Models;
 use Carbon\Carbon;
 use DateTimeInterface;
 use App\Traits\Auditable;
+use App\Traits\RefreshesBookingBoard;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
 class BookingInventory extends Model
 {
-    use SoftDeletes, HasFactory, Auditable;
+    use SoftDeletes, HasFactory, Auditable, RefreshesBookingBoard;
 
     public $table = 'booking_inventories';
 

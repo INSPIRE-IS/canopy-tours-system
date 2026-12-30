@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Traits\Auditable;
+use App\Traits\RefreshesBookingBoard;
 use App\Traits\MultiTenantModelTrait;
 use DateTimeInterface;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -12,7 +13,7 @@ use App\Models\QuestionSite;
 
 class Service extends Model
 {
-    use SoftDeletes, MultiTenantModelTrait, Auditable, HasFactory;
+    use SoftDeletes, MultiTenantModelTrait, Auditable, HasFactory, RefreshesBookingBoard;
 
     public $table = 'services';
 

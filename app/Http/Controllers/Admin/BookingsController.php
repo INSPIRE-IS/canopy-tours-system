@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Admin;
 
+use App\Services\BookingBoardVersion;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\MassDestroyBookingRequest;
 use App\Http\Requests\StoreBookingRequest;
@@ -616,6 +617,8 @@ class BookingsController extends Controller
 
         abort_if(Gate::denies('bookings_access'), Response::HTTP_FORBIDDEN, '403 Forbidden');
         $teamId = auth()->user()->team_id;
+        // Capture before reading rows so a concurrent save is visible on the next check.
+        $boardVersion = BookingBoardVersion::current((int) $teamId);
         // Keep the existing query parameter for bookmarked URLs, but treat it as
         // the deliberate inactive-record view for both cancelled and expired bookings.
         $includeInactive = $request->boolean('include_cancelled');
@@ -868,6 +871,8 @@ class BookingsController extends Controller
         return Inertia::render('Admin/Bookings/Index', [
             'bookingFilterDiagnosticsEnabled' => (bool) config('diagnostics.booking_filter_logging_enabled'),
             'bookingFilterIncludesInactive' => $includeInactive,
+            'bookingBoardVersion' => $boardVersion,
+            'bookingsRefreshedAt' => now('Africa/Johannesburg')->format('j M Y, H:i'),
             'bookings' => $formatted,
             'lookups' => $lookups,
             'services' => $services,
@@ -875,6 +880,16 @@ class BookingsController extends Controller
             'closeouts' => $closeouts,
             // 'promotions' => $promotions
         ]);
+    }
+
+    public function boardVersion()
+    {
+        abort_if(Gate::denies('bookings_access'), Response::HTTP_FORBIDDEN);
+        $teamId = auth()->user()->team_id;
+        abort_unless($teamId, Response::HTTP_FORBIDDEN);
+
+        return response()->json(['version' => BookingBoardVersion::current((int) $teamId)])
+            ->header('Cache-Control', 'private, no-store');
     }
 
     public function logFilterDiagnostics(Request $request)

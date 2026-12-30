@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Admin;
 
+use App\Services\BookingBoardVersion;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\MassDestroyInventoryRequest;
 use App\Http\Requests\StoreInventoryRequest;
@@ -257,6 +258,7 @@ class InventoryController extends Controller
             // Bulk insert
             InventoryTypeDay::insert($daySlotRecords);
             InventoryTimeSlot::insert($timeSlotRecords);
+            BookingBoardVersion::changed((int) $inventory->team_id);
         });
 
         return redirect()->route('admin.inventories.index');
@@ -295,6 +297,7 @@ class InventoryController extends Controller
 
                 InventoryTypeDay::insert($daySlotRecords);
                 $this->syncBaseInventoryTimeSlots($inventory, $normalizedTimes);
+                BookingBoardVersion::changed((int) $inventory->team_id);
             });
 
             // return redirect()->route('admin.inventories.index');
@@ -500,6 +503,10 @@ class InventoryController extends Controller
                 } else {
                     $skipped++;
                 }
+            }
+
+            if ($created || $updated || $cleared) {
+                BookingBoardVersion::changed((int) $inventory->team_id);
             }
         });
 

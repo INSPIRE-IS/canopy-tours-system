@@ -2,6 +2,8 @@
 
 namespace App\Models;
 
+use App\Traits\RefreshesBookingBoard;
+use App\Services\BookingBoardVersion;
 use App\Traits\Auditable;
 use DateTimeInterface;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -10,7 +12,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 
 class Customer extends Model
 {
-    use SoftDeletes, Auditable, HasFactory;
+    use SoftDeletes, Auditable, HasFactory, RefreshesBookingBoard;
 
     public $table = 'customers';
 
@@ -73,4 +75,21 @@ class Customer extends Model
     {
         return $this->belongsToMany(BookingDiscountItem::class, 'customer_discounts');
     }
+
+    protected function refreshBookingBoard(): void
+    {
+        // A customer may appear on tours at more than one site.
+        if (empty($this->getRawOriginal('id'))) {
+            return;
+        }
+
+        $teams = $this->bookingItems()->withoutGlobalScopes()->whereNull('booking_items.deleted_at')
+            ->distinct()->pluck('booking_items.team_id');
+        foreach ($teams as $teamId) {
+            if ($teamId) {
+                BookingBoardVersion::changed((int) $teamId);
+            }
+        }
+    }
+
 }

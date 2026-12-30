@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Front;
 
+use App\Services\BookingBoardVersion;
 use App\Http\Controllers\Controller;
 use App\Jobs\FulfillGiftVoucherPayment;
 use App\Jobs\FulfillBookingPayment;
@@ -350,6 +351,8 @@ class PaymentController extends Controller
         $data = $this->buildPayfastBookingData($booking, $config, $payfast, $customer);
 
         $this->logPayfastEvent('submit', $data, null, $this->resolvePayfastGatewayId(), $booking->team_id, $booking->id, null);
+        // A checkout submission restarts the unpaid booking deadline even before payment.
+        BookingBoardVersion::changed((int) $booking->team_id);
 
         return view('payfast.redirect', [
             'payfastUrl' => $config['endpoint_url'],
