@@ -1,7 +1,7 @@
 const CHECK_INTERVAL = 20_000;
 
 // Compare with the version delivered alongside the rows, never with an unconfirmed check.
-export function watchBookingBoard({ version, readVersion, onChange, onUnchanged, onFailure, checkNow = false }) {
+export function watchBookingBoard({ version, readVersion, onChange, onUnchanged, onFailure, onSessionExpired, checkNow = false }) {
     let timer;
     let pending;
     let stopped = false;
@@ -21,8 +21,15 @@ export function watchBookingBoard({ version, readVersion, onChange, onUnchanged,
             if (typeof current !== 'string' || !current) throw new Error('Missing board version');
             if (current === version) onUnchanged();
             else onChange();
-        } catch {
-            if (!request.signal.aborted) onFailure();
+        } catch (error) {
+            if (request.signal.aborted) return;
+            if (error?.response?.status === 401) {
+                // A background request cannot sign staff in. Wait for their explicit reload.
+                stopped = true;
+                onSessionExpired();
+                return;
+            }
+            onFailure();
         } finally {
             if (pending === request) {
                 pending = null;
