@@ -54,6 +54,11 @@ class BookingPayment extends Model
         return $date->format('Y-m-d H:i:s');
     }
 
+    public function isCreditAllocation(): bool
+    {
+        return (json_decode((string) $this->meta, true)['credit_to_extras'] ?? false) === true;
+    }
+
     public function booking()
     {
         return $this->belongsTo(Booking::class, 'booking_id');

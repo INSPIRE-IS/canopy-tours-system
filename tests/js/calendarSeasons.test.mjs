@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bookingSlotOptions, calendarAnchorSeasonForDate, calendarSeasonForDate, calendarSeasonsForRange, calendarSlotFilter, mergeSeasonCalendars } from '../../resources/js/Pages/Admin/Bookings/calendarSeasons.js';
+import { editBookingSelection, editSeasonForDate, bookingSlotOptions, calendarAnchorSeasonForDate, calendarSeasonForDate, calendarSeasonsForRange, calendarSlotFilter, mergeSeasonCalendars } from '../../resources/js/Pages/Admin/Bookings/calendarSeasons.js';
 
 const seasons = [
     { id: 8, start_date: '2026-07-01', end_date: '2026-12-31', internal_only: false, inventory: {} },
@@ -138,4 +138,28 @@ test('a date with no configured inventory stays unavailable instead of borrowing
     assert.equal(result.schedule[0].days['Fri 01'].season_id, undefined);
     assert.equal(result.schedule[1].days['Sat 02'].season_id, 13);
     assert.equal(result.schedule[1].days['Sat 02'].slot_id, 41);
+});
+
+test('Edit keeps inclusive season dates regardless of timezone or list order', () => {
+    const timeline = [...seasons].reverse();
+    assert.equal(editSeasonForDate(timeline, 13, '2027-01-02')?.id, 13);
+    assert.equal(editSeasonForDate(timeline, 8, '2027-01-02')?.id, 13);
+    assert.equal(editSeasonForDate(timeline, 13, '2027-12-31')?.id, 13);
+    assert.equal(editSeasonForDate(timeline, 16, '2027-01-02')?.id, 13);
+    assert.equal(editSeasonForDate([seasons[1]], 13, '2027-01-01'), null);
+    assert.equal(editSeasonForDate([{ ...seasons[1], start_date: '2027-01-02 00:00:00' }], null, '2027-01-02')?.id, 13);
+});
+
+test('Edit automatically corrects the opening day without changing other saved staff dates', () => {
+    const inventory = id => ({ inventory_time_slots: [{ id, start_time: '11:30:00' }] });
+    const staff = { ...seasons[3], inventory: inventory(97) };
+    const standard = { ...seasons[1], inventory: inventory(62) };
+    const list = [staff, standard];
+    const open = (date, id = 16, slot = 97) => editBookingSelection(list, id, date, slot, '11:30:00');
+    assert.deepEqual(open('2027-01-02'), { season: standard, slotId: 62, seasonChanged: true });
+    assert.deepEqual(open('2027-01-02', 13, 62), { season: standard, slotId: 62, seasonChanged: false });
+    assert.deepEqual(open('2027-01-03'), { season: staff, slotId: 97, seasonChanged: false });
+    assert.equal(editBookingSelection(list, 16, '2027-01-02', 97, '15:30:00').slotId, undefined);
+    assert.equal(editBookingSelection([seasons[0], standard], 8, '2027-01-03', 33, '11:30:00').season.id, 8);
+    assert.equal(editSeasonForDate([...list, { ...standard, id: 18 }], 16, '2027-01-02'), staff);
 });

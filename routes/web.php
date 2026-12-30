@@ -347,6 +347,7 @@ Route::group(['prefix' => 'admin', 'as' => 'admin.', 'middleware' => ['auth', 'v
     Route::post('bookings/cancel-slot', [BookingsController::class, 'cancelSlot'])->name('bookings.cancel-slot');
     Route::post('bookings/update-timeslot', [BookingsController::class, 'updateTimeslot'])->name('bookings.update-timeslot');
     Route::post('bookings/{booking}/reinstate', [BookingsController::class, 'reinstate'])->name('bookings.reinstate');
+    Route::post('bookings/{booking}/hold-for-eft', [BookingsController::class, 'holdForEft'])->name('bookings.hold-for-eft');
     Route::post('bookings/{booking}/restore-expired', [BookingsController::class, 'restoreExpired'])->name('bookings.restore-expired');
     // Route::get('bookings/cancel-booking/{booking}', [BookingsController::class, 'cancelBooking'])->name('bookings.cancel-booking');
     Route::resource('bookings', BookingsController::class)->withTrashed(['show', 'edit']);
@@ -358,6 +359,7 @@ Route::group(['prefix' => 'admin', 'as' => 'admin.', 'middleware' => ['auth', 'v
     Route::get('booking-payments/create/{booking}', [BookingPaymentController::class, 'create'])->withTrashed()->name('booking-payments.create');
     Route::post('booking-payments/simulated/{booking}', [BookingPaymentController::class, 'simulate'])->name('booking-payments.simulated');
     Route::post('booking-payments/paylink/{booking}', [BookingPaymentController::class, 'sendPayLink'])->name('booking-payments.paylink');
+    Route::post('booking-payments/apply-credit/{booking}', [BookingPaymentController::class, 'applyCredit'])->name('booking-payments.apply-credit');
     Route::post('booking-payments/refund/{booking}', [BookingPaymentController::class, 'refund'])->name('booking-payments.refund');
     Route::post('booking-payments/store', [BookingPaymentController::class, 'store'])->name('booking-payments.store');
     Route::get('booking-payments/edit/{booking}', [BookingPaymentController::class, 'edit'])->name('booking-payments.edit');

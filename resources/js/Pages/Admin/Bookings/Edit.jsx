@@ -1,4 +1,5 @@
 
+import { editSeasonForDate, editBookingSelection } from './calendarSeasons';
 import CustomerToolsModal from '@/Components/CustomerToolsModal';
 import Header from '@/Components/Header';
 import Calendar from '@/Components/ui/calendar';
@@ -51,6 +52,8 @@ export default function Dashboard({ auth, wholesalers = [], services = [], booki
     const [viewMode, setViewMode] = useState(view_mode); // 'day', 'week', or 'month'
     const [activityId, setActivityId] = useState('');
     const [scheduleData, setScheduleData] = useState({ schedule, days });
+    const savingRef = useRef(false);
+    const [saving, setSaving] = useState(false);
     const [loading, setLoading] = useState(true);
     const [showModal, setShowModal] = useState(false);
     const [seasons, setSeasons] = useState([]);
@@ -1466,15 +1469,9 @@ export default function Dashboard({ auth, wholesalers = [], services = [], booki
         const service = services.find(s => s.id === Number(bookingItem?.service_id));
         const seasonsList = service?.seasons || [];
 
-        let season = seasonsList.find(s => s.id === Number(bookingItem?.season_id));
-        if (!season && bookingDate) {
-            const selectedDate = parseDate(bookingDate);
-            season = seasonsList.find(s => {
-                const start = new Date(s.start_date);
-                const end = new Date(s.end_date);
-                return selectedDate >= start && selectedDate <= end;
-            });
-        }
+        const { season, slotId, seasonChanged } = editBookingSelection(
+            seasonsList, bookingItem?.season_id, bookingDate, bookingInventory?.inventory_time_slot_id, bookingTime
+        );
 
         if (service) {
             setSelectedService(service);
@@ -1493,7 +1490,7 @@ export default function Dashboard({ auth, wholesalers = [], services = [], booki
         }
 
         if (season) {
-            const currentSlotId = bookingInventory?.inventory_time_slot_id;
+            const currentSlotId = slotId;
             const currentSlotName = bookingTime ? bookingTime.slice(0, 5) : '';
             const seasonSlots = (season?.inventory?.inventory_time_slots || [])
                 .slice()
@@ -1525,7 +1522,7 @@ export default function Dashboard({ auth, wholesalers = [], services = [], booki
         if (bookingDate) {
             setActivityDate(parseDate(bookingDate));
         }
-        const initialSelectedSlot = bookingDate && bookingTime
+        const initialSelectedSlot = bookingDate && bookingTime && slotId
             ? {
                 activityDate: bookingDate,
                 day: format(parseDate(bookingDate), 'EEE dd'),
@@ -1533,7 +1530,8 @@ export default function Dashboard({ auth, wholesalers = [], services = [], booki
             }
             : [];
         setSelectedSlot(initialSelectedSlot || null);
-        setCurrentBookingSlot({
+        // A different inventory cannot credit the old slot's guests back to capacity.
+        setCurrentBookingSlot(seasonChanged ? { date: null, time: null, pax: 0, slotId: null } : {
             date: bookingDate || '',
             time: bookingTime || '',
             pax: Number(bookingInventory?.pax ?? (Number(bookingInventory?.adults || 0) + Number(bookingInventory?.children || 0))),
@@ -1591,10 +1589,10 @@ export default function Dashboard({ auth, wholesalers = [], services = [], booki
             override_capacity: !!bookingDetail?.is_override_capacity,
             capacity: service?.capacity || 0,
             duration: service?.duration || 0,
-            season_id: bookingItem?.season_id || '',
+            season_id: season?.id || '',
             override_timeslots: false,
             booking_date: bookingDate || '',
-            start_time: bookingInventory?.inventory_time_slot_id || '',
+            start_time: slotId || '',
             selected_slot: initialSelectedSlot,
             adults: bookingInventory?.adults ?? bookingItem?.pax_adults ?? '',
             children: bookingInventory?.children ?? bookingItem?.pax_children ?? '',
@@ -1635,7 +1633,7 @@ export default function Dashboard({ auth, wholesalers = [], services = [], booki
         initialServiceIdRef.current = bookingItem?.service_id ?? null;
         initialBookingDateRef.current = bookingDate || null;
         skipServiceResetRef.current = true;
-        skipBookingDateResetRef.current = true;
+        skipBookingDateResetRef.current = !seasonChanged;
         setIsInitializing(false);
     }, [booking_items, services, discounts, promos, booking, isInitializing, setData]);
 
@@ -1828,32 +1826,9 @@ export default function Dashboard({ auth, wholesalers = [], services = [], booki
             return;
         }
         if (data?.booking_date) {
-            console.log('data.booking_date 614', data.booking_date);
-            //const selectedDate = new Date(value);
             const selectedDate = parseDate(data.booking_date);
-            // console.log('selectedDate', selectedDate);
-            const dateFallsInSeason = (season) => {
-                if (!season) return false;
-                const start = new Date(season.start_date);
-                const end = new Date(season.end_date);
-                return selectedDate >= start && selectedDate <= end;
-            };
-            const currentSeason = seasons.find(s => Number(s.id) === Number(data.season_id));
-            const season = dateFallsInSeason(currentSeason) ? currentSeason : seasons.find(s => {
-                const start = new Date(s.start_date);
-                // console.log('start', start);
-                const end = new Date(s.end_date);
-                // console.log('end', end);
-                const selected = selectedDate >= start && selectedDate <= end;
-                // console.log('selected----------ooooooooooooooooooooooooooo', selected);
-                return selected;
-            });
-
-            console.log('-------------selectedSeason---------', season);
-            //const time_slots = selectedSeason ? setTimeslots(selectedSeason?.inventory?.time_slots) : [];
-            //console.log('time_slots', selectedSeason?.inventory?.time_slots);
+            const season = editSeasonForDate(seasons, data.season_id, data.booking_date);
             if (season) {
-                // console.log('-------------Season-----gggggggggggggggggg----', season);
                 const formattedTimeSlots = [
                     { id: 0, name: "All" },
                     ...(season?.inventory?.inventory_time_slots?.map(slot => ({
@@ -1962,9 +1937,14 @@ export default function Dashboard({ auth, wholesalers = [], services = [], booki
         setActivityDate(newDate);
     };
 
+    const finishSaving = () => {
+        savingRef.current = false;
+        setSaving(false);
+    };
+
     const handleSubmit = async (e) => {
         e.preventDefault();
-        if (!booking?.id) return;
+        if (!booking?.id || savingRef.current || processing) return;
         if (isCancelledBooking) {
             showToast('This booking is cancelled. Reinstate it before saving changes.', 'error');
             return;
@@ -1978,11 +1958,14 @@ export default function Dashboard({ auth, wholesalers = [], services = [], booki
             return;
         }
 
-        // Avoid "Pricing mismatch" by ensuring server-calculated totals are current for promo/wholesaler/invoice-discount flows.
-        let serverCalculatedTotal = null;
-        let invoiceDiscountIdToSend = data.invoice_discount_id || null;
-        let recalculatedGroupsForSubmit = null;
+        savingRef.current = true;
+        setSaving(true);
+        let submitted = false;
         try {
+            // Avoid "Pricing mismatch" by ensuring server-calculated totals are current for promo/wholesaler/invoice-discount flows.
+            let serverCalculatedTotal = null;
+            let invoiceDiscountIdToSend = data.invoice_discount_id || null;
+            let recalculatedGroupsForSubmit = null;
             const invoiceDiscountId = pricing?.applied_discounts?.find(d => d.applied_to === 'invoice')?.id ?? null;
             invoiceDiscountIdToSend = invoiceDiscountId || invoiceDiscountIdToSend;
             const hasLineDiscounts = paxGroups.some(g => g.discount_id);
@@ -2013,37 +1996,39 @@ export default function Dashboard({ auth, wholesalers = [], services = [], booki
                     return;
                 }
             }
+            const discountLinesPayload = buildDiscountLinesPayload(recalculatedGroupsForSubmit || paxGroups);
+            const submitPayload = {
+                ...data,
+                booking_item_id: booking_items?.id || data.booking_item_id,
+                promoCode: currentPromoCode,
+                wholesaler_rate_id: data.is_wholesaler ? (resolveWholesalerRateForSelection()?.id || null) : null,
+                booking_total: serverCalculatedTotal ?? data.booking_total,
+                invoice_discount_id: invoiceDiscountIdToSend,
+                discount_lines: discountLinesPayload,
+            };
+            transform(() => submitPayload);
+            put(route('admin.bookings.update', booking.id), {
+                onFinish: finishSaving,
+                onError: (errs) => {
+                    const extraError = Object.entries(errs || {}).find(([key]) => key.startsWith('booking_extras.'));
+                    const msg = extraError?.[1] || errs?.booking_total || errs?.start_time || errs?.booking_date || 'Please fix the highlighted fields and try again.';
+                    showToast(msg, 'error');
+                    if (extraError && bookingExtrasRef.current) {
+                        bookingExtrasRef.current.open = true;
+                        bookingExtrasRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    } else {
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }
+                },
+            });
+            submitted = true;
         } catch (err) {
             console.error(err);
-            showToast('Pricing recalculation failed. Please recalculate the totals and try again.', 'error');
-            return;
+            showToast('Unable to prepare the booking update. Please check the totals and try again.', 'error');
+        } finally {
+            // Inertia owns the lock after dispatch, including the redirect back to Bookings.
+            if (!submitted) finishSaving();
         }
-
-        const discountLinesPayload = buildDiscountLinesPayload(recalculatedGroupsForSubmit || paxGroups);
-        const currentPromoCode = data.promoCode || null;
-        const submitPayload = {
-            ...data,
-            booking_item_id: booking_items?.id || data.booking_item_id,
-            promoCode: currentPromoCode,
-            wholesaler_rate_id: data.is_wholesaler ? (resolveWholesalerRateForSelection()?.id || null) : null,
-            booking_total: serverCalculatedTotal ?? data.booking_total,
-            invoice_discount_id: invoiceDiscountIdToSend,
-            discount_lines: discountLinesPayload,
-        };
-        transform(() => submitPayload);
-        put(route('admin.bookings.update', booking.id), {
-            onError: (errs) => {
-                const extraError = Object.entries(errs || {}).find(([key]) => key.startsWith('booking_extras.'));
-                const msg = extraError?.[1] || errs?.booking_total || errs?.start_time || errs?.booking_date || 'Please fix the highlighted fields and try again.';
-                showToast(msg, 'error');
-                if (extraError && bookingExtrasRef.current) {
-                    bookingExtrasRef.current.open = true;
-                    bookingExtrasRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                } else {
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                }
-            },
-        });
     };
 
     const addDiscountGroup = () => {
@@ -3488,13 +3473,16 @@ export default function Dashboard({ auth, wholesalers = [], services = [], booki
                                         disabled={isCancelledBooking}
                                     />
                                 )}
-                                <BlueButton
-                                    title="Update Booking"
-                                    width={"w-[169px]"}
-                                    type="button"
-                                    onClick={(e) => handleSubmit(e)}
-                                    disabled={processing || isCancelledBooking}
-                                />
+                                <div className="[&>button:disabled]:opacity-50 [&>button:disabled]:cursor-not-allowed">
+                                    <BlueButton
+                                        title={saving || processing ? 'Saving...' : 'Update Booking'}
+                                        width="w-[169px]"
+                                        type="button"
+                                        onClick={handleSubmit}
+                                        disabled={saving || processing || isCancelledBooking}
+                                        aria-busy={saving || processing}
+                                    />
+                                </div>
                             </div>
 
                             {/* <button

@@ -27,6 +27,7 @@ use App\Models\TypePayment;
 use App\Models\TypePayOption;
 use App\Models\User;
 use App\Models\AuditLog;
+use App\Services\BookingCreditAllocation;
 use App\Services\RendererService;
 use App\Services\EmailDispatchService;
 use Barryvdh\DomPDF\Facade\Pdf;
@@ -133,6 +134,7 @@ class BookingPaymentController extends Controller
                     ? $exVatAmount
                     : $exVatAmount + $vatAmount;
                 $totalAmount = round($bookingPaymentAmount + $additionalAmount, 2);
+                $isAllocation = $payment->isCreditAllocation();
                 $message = collect([
                     $payment->short_payment_note,
                     $payment->additional_payment_note,
@@ -143,11 +145,11 @@ class BookingPaymentController extends Controller
                     'created_at' => optional($payment->created_at)->format('Y-m-d H:i'),
                     'payment_date' => $payment->getRawOriginal('payment_date'),
                     'settled_due_on' => $booking->getRawOriginal('due_date'),
-                    'status' => $totalAmount < 0 ? 'refund' : 'success',
+                    'status' => $isAllocation ? 'allocated' : ($totalAmount < 0 ? 'refund' : 'success'),
                     'message' => $message ?: ($payment->note ?? ''),
                     'reference' => $payment->reference,
                     'amount' => $totalAmount,
-                    'method' => $payment->type_payment?->name ?? '',
+                    'method' => $isAllocation ? 'Credit allocation' : ($payment->type_payment?->name ?? ''),
                     'capturer' => $payment->updated_by?->name ?? '',
                 ];
             });
@@ -197,6 +199,7 @@ class BookingPaymentController extends Controller
             'booking_refundable_amount' => $bookingRefundableAmount,
             'additional_refundable_amount' => max(0, $additionalRefundableAmount),
             'booking_extras' => $bookingExtras,
+            'credit_options' => app(BookingCreditAllocation::class)->options($booking, $paymentRows),
             'pending_extras_total' => $pendingExtrasTotal,
             'pending_extras_note' => $pendingExtrasNote,
             'gateways' => $gateways,
@@ -239,7 +242,7 @@ class BookingPaymentController extends Controller
 
         try {
             $booking = DB::transaction(function () use ($service, $validated) {
-                $booking = Booking::withTrashed()->with('booking_items.booking_fees')->findOrFail($validated['booking_id']);
+                $booking = Booking::withTrashed()->with('booking_items.booking_fees')->lockForUpdate()->findOrFail($validated['booking_id']);
                 if ($booking->trashed()) {
                     throw \Illuminate\Validation\ValidationException::withMessages([
                         'booking_id' => 'This booking is cancelled. Reinstate it before recording a new payment.',
@@ -539,6 +542,27 @@ class BookingPaymentController extends Controller
                 'error' => 'Something went wrong while saving your booking. Please try again.',
             ]);
         }
+    }
+
+    public function applyCredit(Request $request, Booking $booking, BookingCreditAllocation $allocation)
+    {
+        abort_if(Gate::denies('booking_payments_create'), Response::HTTP_FORBIDDEN, '403 Forbidden');
+        $user = $request->user();
+        abort_unless(
+            ($user->team_id && (int) $user->team_id === (int) $booking->team_id)
+            || (is_null($user->team_id) && $user->roles->contains(1)),
+            Response::HTTP_FORBIDDEN
+        );
+
+        $data = $request->validate([
+            'extra_id' => ['required', 'integer', 'min:1'],
+            'amount_cents' => ['required', 'integer', 'min:1'],
+            'receipt_id' => ['required', 'integer', 'min:1'],
+        ]);
+        $allocation->apply($booking, (int) $data['extra_id'], (int) $data['amount_cents'], (int) $data['receipt_id']);
+
+        return redirect()->route('admin.booking-payments.create', $booking)
+            ->with('success', 'Credit applied to the extra. No new payment was taken.');
     }
 
     public function refund(Request $request, Booking $booking)

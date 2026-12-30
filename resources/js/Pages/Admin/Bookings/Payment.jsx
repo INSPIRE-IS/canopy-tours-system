@@ -1,3 +1,4 @@
+import ConfirmModal from '@/Components/ConfirmModal';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout';
 import { Head, Link, router, useForm, usePage } from '@inertiajs/react';
 import React, { useEffect, useState } from 'react';
@@ -14,7 +15,7 @@ import CancelledBookingBanner from '@/Components/CancelledBookingBanner';
 // import { useRoute } from 'ziggy-js';
 // import { Ziggy } from '@/ziggy'; // the generated file
 
-export default function Dashboard({ auth, booking, payment_history = [], booking_refundable_amount = 0, additional_refundable_amount = 0, booking_extras = [], pending_extras_total = 0, pending_extras_note = '', lookups, mode, gateways, status_payments, type_pay_options, type_payments, updated_bies, users }) {
+export default function Dashboard({ auth, booking, payment_history = [], booking_refundable_amount = 0, additional_refundable_amount = 0, booking_extras = [], credit_options = {}, pending_extras_total = 0, pending_extras_note = '', lookups, mode, gateways, status_payments, type_pay_options, type_payments, updated_bies, users }) {
     console.log("auth", auth);
     const { props } = usePage();
     const { flash } = props;
@@ -98,6 +99,8 @@ export default function Dashboard({ auth, booking, payment_history = [], booking
     const [showPayLinkModal, setShowPayLinkModal] = useState(false);
     const [showEditBookingModal, setShowEditBookingModal] = useState(false);
     const [payLinkSending, setPayLinkSending] = useState(false);
+    const [creditTarget, setCreditTarget] = useState(null);
+    const [applyingCredit, setApplyingCredit] = useState(false);
     const [showRefundModal, setShowRefundModal] = useState(false);
     const [refundProcessing, setRefundProcessing] = useState(false);
     const [refundData, setRefundData] = useState({
@@ -350,12 +353,34 @@ export default function Dashboard({ auth, booking, payment_history = [], booking
         });
     };
 
+    const applyCredit = () => {
+        if (!creditTarget || applyingCredit) return;
+        setApplyingCredit(true);
+        router.post(route('admin.booking-payments.apply-credit', booking.id), creditTarget.option, {
+            preserveScroll: true,
+            // Reset the payment form, including the old prefilled extras amount.
+            preserveState: false,
+            onError: (errors) => showToast(Object.values(errors)[0] || 'Could not apply credit.', 'error'),
+            onFinish: () => setApplyingCredit(false),
+        });
+    };
+
     return (
         <AuthenticatedLayout
             user={auth.user}
             header={<h2 className="font-semibold text-xl text-gray-800 leading-tight">Submit Payment</h2>}
         >
             <Head title="Dashboard" />
+            {creditTarget && (
+                <ConfirmModal
+                    title="Apply credit to extra?"
+                    message={`Apply ${formatMoney(creditTarget.option.amount_cents / 100)} of the existing credit on ${booking.reference} to ${creditTarget.name}? No new payment or refund will be made.`}
+                    confirmText="Apply credit"
+                    cancelText="Cancel"
+                    onConfirm={applyCredit}
+                    onClose={() => setCreditTarget(null)}
+                />
+            )}
 
             <div className="bg-white p-6 ">
                 {isCancelledBooking && (
@@ -489,16 +514,27 @@ export default function Dashboard({ auth, booking, payment_history = [], booking
                                     <div className="sm:col-span-2 rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
                                         <div className="font-semibold">Pending booking extra: R{pendingExtras.toFixed(2)}</div>
                                         <div>{pending_extras_note || 'Extra amount has been prefilled below.'}</div>
+                                        {!isCancelledBooking && Object.keys(credit_options).length > 0 && (
+                                            <p className="mt-1">Use the existing credit below instead of collecting another payment.</p>
+                                        )}
                                         {bookingExtrasList.length > 0 && (
                                             <div className="mt-2 space-y-1">
                                                 {bookingExtrasList.map((extra) => {
                                                     const total = Number(extra.total_amount || 0);
                                                     const allocated = Number(extra.allocated_amount || 0);
                                                     const pending = Math.max(0, total - allocated);
+                                                    const option = credit_options[extra.id];
                                                     return (
-                                                        <div key={extra.id} className="flex flex-wrap justify-between gap-2 text-xs">
+                                                        <div key={extra.id} className="flex flex-wrap items-center justify-between gap-2 text-xs">
                                                             <span>{extra.name || extra.description || 'Extra'} ({Number(extra.quantity || 0)} x R{Number(extra.unit_price || 0).toFixed(2)})</span>
                                                             <span>Pending R{pending.toFixed(2)} / R{total.toFixed(2)}</span>
+                                                            {option && !isCancelledBooking && (
+                                                                <OutlineButton
+                                                                    title={`Apply ${formatMoney(option.amount_cents / 100)} credit to extra`}
+                                                                    props={{ type: 'button', disabled: applyingCredit }}
+                                                                    onClick={() => setCreditTarget({ option, name: extra.name || extra.description || 'this extra' })}
+                                                                />
+                                                            )}
                                                         </div>
                                                     );
                                                 })}

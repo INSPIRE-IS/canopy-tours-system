@@ -1,3 +1,34 @@
+// Seasons are inclusive calendar dates, not instants in the browser's timezone.
+const seasonCoversDate = (season, date) => {
+    const day = date?.slice(0, 10);
+    return Boolean(day && season?.start_date && season?.end_date
+        && season.start_date.slice(0, 10) <= day && day <= season.end_date.slice(0, 10));
+};
+
+export const editSeasonForDate = (seasons, selectedId, date) => {
+    const current = seasons.find(s => Number(s.id) === Number(selectedId));
+    const matches = seasons.filter(s => seasonCoversDate(s, date));
+    const standard = matches.filter(s => !s.internal_only);
+    // On opening day the normal season owns the boundary, even if Edit previously
+    // saved the overlapping staff season. Keep other saved staff dates intact.
+    if (current?.internal_only && standard.length === 1 && standard[0].start_date.slice(0, 10) === date.slice(0, 10)) {
+        return standard[0];
+    }
+    if (matches.includes(current)) return current;
+    return standard[0] ?? matches[0] ?? null;
+};
+
+export const editBookingSelection = (seasons, savedId, date, savedSlotId, time) => {
+    const saved = seasons.find(s => Number(s.id) === Number(savedId));
+    const season = saved && !seasonCoversDate(saved, date) ? saved : editSeasonForDate(seasons, savedId, date);
+    const seasonChanged = Boolean(season && Number(season.id) !== Number(savedId));
+    // Slot IDs belong to one inventory. Never append the old ID to a new season.
+    const slotId = seasonChanged
+        ? bookingSlotOptions(season.inventory, date.slice(0, 10)).find(slot => slot.name === time?.slice(0, 5))?.id
+        : savedSlotId;
+    return { season, slotId, seasonChanged };
+};
+
 export const calendarSeasonForDate = (seasons, selectedSeason, date) => {
     const matches = seasons.filter(s => s.start_date <= date && s.end_date >= date);
     if (selectedSeason) {

@@ -122,7 +122,7 @@ class PaymentsReportExport implements FromQuery, WithHeadings, WithMapping, Shou
             optional($booking?->created_at)?->format('Y-m-d') ?? '',
             $bookingItem?->booking_inventory?->date ?? '',
             $bookingItem?->service?->name ?? '',
-            $payment->type_payment?->name ?? '',
+            $payment->isCreditAllocation() ? 'Credit allocation' : ($payment->type_payment?->name ?? ''),
             $payment->getRawOriginal('payment_date') ?? '',
             number_format($exVat, 2, '.', ''),
             $vatAmount !== null ? number_format($vatAmount, 2, '.', '') : '',
