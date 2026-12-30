@@ -72,3 +72,30 @@ test('promotion help documents paired child percentage and Rand rules', function
         ->and($article['business_rules'])->toContain('percentage or a fixed Rand amount')
         ->and($article['examples'])->toContain('1 adult + 2 children discounts one child');
 });
+
+test('site onboarding distinguishes PayFast review from checkout failure and keeps operator checks internal', function () {
+    $mail = seededHelpQuestion('How do I set up PayFast success and review emails for staff?');
+    $operator = seededHelpQuestion('Which PayFast check should I use for checkout errors or missing transactions?');
+
+    expect($mail['category'])->toBe('Sites (Teams)')
+        ->and($mail['is_internal'])->toBeTrue()
+        ->and($mail['where'])->toContain('PayFast Gateway', 'Staff payment notification email (optional)')
+        ->and($mail['business_rules'])->toContain('PayFast payment confirmed', 'PayFast review needed', 'blank', 'no verification job')
+        ->and($operator['is_internal'])->toBeTrue()
+        ->and($operator['category'])->toBe('System / Settings')
+        ->and($operator['business_rules'])->toContain('payfast:check-checkout', 'payfast:reconcile', 'passphrase');
+});
+
+test('booking help differentiates existing credit, a refund and a hold from new receipts', function () {
+    expect(seededHelpQuestion('How do I apply booking credit to an unpaid extra?')['examples'])->toContain('R2,400', 'R1,200', 'R0')
+        ->and(seededHelpQuestion('How do I split a booking credit between an extra and a refund?')['business_rules'])->toContain('booking refund first', 'Additional Amount refund')
+        ->and(seededHelpQuestion('How do I keep an unpaid booking while waiting for EFT?')['business_rules'])->toContain('Hold for EFT', 'No auto-expiry', 'SAST')
+        ->and(seededHelpQuestion('How are payment totals calculated in the Payments report?')['business_rules'])->toContain('Credit allocation', 'R0.00');
+});
+
+test('help covers consent records, photo refusal and online voucher sales by payment date', function () {
+    expect(seededHelpQuestion('Who can sign for a child and how do we use a school consent record?')['business_rules'])->toContain('Use a school consent record', 'separately')
+        ->and(seededHelpQuestion('What if a guest declines photo or video consent?')['business_rules'])->toContain('staff alert', 'promotional use')
+        ->and(seededHelpQuestion('How do I find gift vouchers sold online?')['business_rules'])->toContain('payment date', 'Redemption')
+        ->and(seededHelpQuestion('Which reports are available right now?')['business_rules'])->toContain('Online Gift Voucher Sales');
+});
